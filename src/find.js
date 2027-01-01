@@ -1,0 +1,30 @@
+/* src/find.js — дела «ищи сам»: клиент просит странное, а что именно и откуда — решает игрок. Ни стрелки, ни «Go»: клиент сам говорит, горячо или холодно, на каждую взятую вещь; мимо — тоже смешно.
+   Правила чистые (judge, wordOf) — их гоняет тест. Застрял: через CLUE клиент намекает, через GLOW годные вещи блестят, через LEAD дело ведёт, как обычное. Слова — book1.js, FIND. */
+export const SEEK = { CLUE: 9, GLOW: 16, LEAD: 32, AGAIN: 11, SIGHT: 2.9, IDLE: 6, FAST: 3, MISS: 6 };      // с у окна: первый намёк; блеск; метка; с между намёками; м от окна: ближе клиент видит, что ты берёшь; с стоит столбом — часы идут во столько раз быстрее; с прибавляет каждое «не то»
+/** Вещь игры или места → слово: «cool-peas-505» и «kb_0» с меткой burger → peas, burger. */
+export const wordOf = (p) => String(p?.tag ?? p?.id ?? '').replace(/[-_]?\d+/g, '').replace(/^(cool|rack|sinktop|nshelf)-/, '').replace(/-(gary|office|street|kitchen|booth|sink|floor|file)$/, '').replace(/^k?plates?.*/, 'plate').replace(/^(box|bag|syrup|lettuce|tin)-.*/, '$1');
+/** Годится ли вещь: { ok, why } — why: same | never | food | soft | seen | null. got — слова, которые уже были; seen — взята у клиента на глазах. */
+export function judge(find, word, { got = new Set(), seen = false } = {}) {
+  if (got.has(word)) return { ok: false, why: 'same' }; if (find.only && !find.only.includes(word)) return { ok: false, why: 'soft' }; if (find.never?.includes(word)) return { ok: false, why: 'never' }; if (find.not?.includes(word)) return { ok: false, why: 'food' }; if (find.blind && seen) return { ok: false, why: 'seen' }; return { ok: true, why: null };
+}
+
+export function createFind({ g, C, X, D, FIND, FACE, say, note, take, L }) {
+  const { W, player: P, audio: A, fx } = g, { N, street } = C, F = { t: 0 }, got = (id) => D.state.parts.get(id) ?? new Set(), from = new Map(); let key = '', clue = 0, nth = 0, near = [], nearAt = -9, last = '', idle = 0, spot0 = [0, 0, 0];
+  g.on('grab', (e) => { const p = W.prop(e.id); if (!p) return; from.set(p.id, P.pos[2] < SEEK.SIGHT); const m = F.main(); if (!m || e.id === 'mop' && !P.enabled) return; const f = FIND[m.id], w = wordOf(p), v = test(m, p); if (w === last && g.now - F.heard < 4) return; last = w; F.heard = g.now; clue = F.t + SEEK.AGAIN; g.after(0.25, () => { if (P.held === p && F.main() === m) { N.all[m.who].n?.mood(v.ok ? 'surprised' : 'smug', 2); say(m.id, v.ok ? f.warm[nth++ % f.warm.length] : f.cold[v.why] ?? f.cold.any, 2); if (v.ok && f.keep) D.step(m.id, 'find'); } }); });
+  /** Дело на карточке, если оно из таких и клиент уже у окна. */
+  F.main = () => { const m = D.main(); return m?.find && street.here() === m.who && !X.hold ? m : null; };
+  const test = (m, p) => judge(FIND[m.id], wordOf(p), { got: FIND[m.id].keep ? new Set() : got(m.id), seen: from.get(p.id) ?? p.pos[2] < SEEK.SIGHT }); F.good = (p) => { const m = F.main(); return !!m && !!p && test(m, p).ok; };
+  /** Годные вещи, ближние первыми. */
+  F.near = () => { if (g.now - nearAt < 0.5) return near; nearAt = g.now; const m = F.main(); near = !m ? [] : W.props.filter((p) => p.grab && p.mass < 3.5 && p.state === 'free' && p !== P.held && p.pos[1] > 0.02 && p.pos[2] > 0.1 && Math.abs(p.pos[0]) < 7.4 && test(m, p).ok).map((p) => [Math.hypot(p.pos[0] - P.pos[0], p.pos[2] - P.pos[2]), p]).sort((a, b) => a[0] - b[0]).map((e) => e[1]); return near; };
+  /** Пора вести за руку: кнопка идёт к годной вещи и ничего другого не берёт. */
+  F.lead = () => !!F.main() && F.t > SEEK.LEAD;
+  /** Показать клиенту то, что в руке. */
+  const give = (m, p) => { const f = FIND[m.id], w = wordOf(p), v = test(m, p), G = N.all[m.who], face = () => { const h = N.head(m.who); return [h[0], h[1] - 0.05, h[2] + 0.16]; }; clue = F.t + SEEK.AGAIN; A.sfx('throw', { vol: 0.9 });
+    take(p, face, v.ok ? 1 : 0.35, () => { if (v.ok) { A.sfx(f.sfx ?? 'chomp', { pos: face() }); if (f.sfx2) g.after(0.3, () => A.sfx(f.sfx2, { pos: face() })); fx.burst(face(), 'stars', { n: 16 }); G.jolt = 1.4; G.n?.mood('surprised', 1.5); note(m.id, f.say[w] ?? f.say.any); D.step(m.id, w); F.t = F.t > SEEK.LEAD ? SEEK.LEAD - 4 : 0; clue = F.t + SEEK.CLUE; } else { A.sfx('boing', { pos: face() }); G.n?.mood('angry', 1.4).play('shake'); say(m.id, f.miss[v.why] ?? f.miss.any, 2); F.t += SEEK.MISS; C.romp?.(1, p); } }, v.ok); };
+  /** Место дела для главной кнопки: вещь в руке — к окну; совсем застрял — сама вещь. */
+  F.spot = (id, tool = null) => { const m = F.main(); if (!m || m.id !== id) return null; const f = FIND[id], p = P.held; if (p) { const ok = test(m, p).ok; if (tool && ok) return tool(p); return { at: [0, 1.1, 0.3], held: true, through: true, face: FACE, label: ok ? f.label : f.try, icon: 'throw', r: 2.3, do: () => give(m, p) }; }
+    if (F.t < SEEK.LEAD) return null; const q = F.near()[0]; return q ? { at: [...q.pos], held: false, through: true, label: ['Take this', 'Взять это'], icon: 'grab', r: 2, do: () => { if (W.grab(q)) A.sfx('grab'); } } : null; };
+  F.guide = (m) => { const f = FIND[m.id], p = P.held, ok = p && test(m, p).ok, lead = F.t > SEEK.LEAD, q = p ? null : F.near(), n = D.count(m.id); return { id: m.id, to: ok && (f.keep || lead) ? [0, 1.1, 0.3] : lead && q?.[0] ? [...q[0].pos] : null, glow: !p && F.t > SEEK.GLOW ? q.slice(0, 6).map((o) => [o.pos[0], o.pos[1] + 0.1, o.pos[2]]) : [], text: ok ? f.bring : n && !f.keep ? m.next : m.hint, ring: null }; };
+  F.step = (dt) => { const m = F.main(), k = m ? m.id : ''; if (k !== key) { key = k; F.t = 0; clue = SEEK.CLUE; nth = 0; last = ''; } if (!m || g.hud.opened || !P.enabled || X.busy()) return; if (FIND[k].keep && P.held && !D.count(k) && F.good(P.held)) D.step(k, 'find'); if (Math.hypot(P.pos[0] - spot0[0], P.pos[2] - spot0[2]) > 0.3 || P.held) { spot0 = [...P.pos]; idle = 0; } else idle += dt; F.t += dt * (idle > SEEK.IDLE ? SEEK.FAST : 1); if (F.t > clue && !C.talk.on(m.who)) { clue = F.t + SEEK.AGAIN; if (!P.held) say(k, FIND[k].clues[nth++ % FIND[k].clues.length], 2.6); } };
+  F.word = wordOf; void L; return F;
+}

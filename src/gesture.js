@@ -1,8 +1,8 @@
 /* src/gesture.js — руки на пальце: одно на все главы (выросло из drag.js соседней игры).
    flick({ out }) — вещь в руке идёт за пальцем, взмах бросает: out({ dir: [вбок, вверх], side, fwd }). shake({ n, beat(i), done }) — тряска: каждые BEAT пути пальца — beat(i).
    pull({ tick(k), done }) — тянуть вниз. track({ sec, tick(dt, o), done }) — вести: пока палец на экране, зовёт tick; o.dx, o.dy — путь за такт, o.x, o.y — весь, o.k — готовность 0…1, за неё отвечает дело.
-   Промахнуться нельзя: просто держать или нажимать тоже доводит до конца. Палец — с главной кнопки или с любого места экрана. Пока жест идёт, камера и ноги почти стоят. */
-export const GEST = { FLICK: 0.07, FAR: 0.4, READY: 0.22, WAIT: 3, BEAT: 0.2, SLOW: 0.55, LOOK: 0.06, PULL: 0.34, LAZY: 2.2, LEAVE: 6, MISS: 2 };      // доли высоты экрана: меньше — не взмах, дальше — бросок без отпускания; с до броска; с без пальца — бросает сам; путь на удар; с на удар, если просто держат; тише взгляд; путь рывка вниз; с на рывок удержанием; с без пальца — жест окончен; столько раз подряд без движения — рука показывает снова
+   Промахнуться нельзя: просто держать или нажимать тоже доводит до конца. Палец — с главной кнопки или с любого места экрана. Пока жест идёт, камеру он не крутит вовсе. */
+export const GEST = { FLICK: 0.07, FAR: 0.4, READY: 0.22, WAIT: 3, HOLD: 1.5, COAST: 1.3, BEAT: 0.2, SLOW: 0.55, LOOK: 0, PULL: 0.34, LAZY: 1.5, LEAVE: 6, MISS: 2 };      // доли высоты экрана: меньше — не взмах, дальше — бросок без отпускания; с до броска; с без пальца — бросает сам; с удержания без движения — бросает сам; с — столько «ведёт» одно короткое нажатие; путь на удар; с на удар, если просто держат; тише взгляд; путь рывка вниз; с на рывок удержанием; с без пальца — жест окончен; столько раз подряд без движения — рука показывает снова
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 export function createGesture({ g, L }) {
@@ -12,7 +12,7 @@ export function createGesture({ g, L }) {
   /** Палец прошёл dx, dy — в долях высоты экрана. */
   T.feed = (dx, dy) => { M.x += dx; M.y += dy; M.dx += dx; M.dy += dy; M.path += Math.hypot(dx, dy); M.last.push([dx, dy]); if (M.last.length > 7) M.last.shift(); };
   T.pull2 = () => [M.x, M.y]; T.path = () => M.path;
-  T.press = () => { key = true; T.down = true; const o = T.on; if (!o) return false; o.taps++; o.idle = 0; if (o.kind === 'shake' && M.path < GEST.FLICK) o.extra += 1; if (o.kind === 'pull' && M.path < GEST.FLICK) o.lazy += 0.3; return true; };
+  T.press = () => { key = true; T.down = true; const o = T.on; if (!o) return false; o.taps++; o.idle = 0; if (o.kind === 'shake' && M.path < GEST.FLICK) o.extra += 1; if (o.kind === 'pull' && M.path < GEST.FLICK) o.lazy += 0.7; o.coast = W.t + GEST.COAST; return true; };
   T.release = () => { if (!ptr) { key = false; T.down = false; } };
 
   // ---------- палец ----------
@@ -41,13 +41,13 @@ export function createGesture({ g, L }) {
   const axes = () => ({ side: [Math.cos(P.yaw), 0, -Math.sin(P.yaw)], fwd: [-Math.sin(P.yaw), 0, -Math.cos(P.yaw)] });
   const toss = () => { const l = M.last.reduce((s, v) => [s[0] + v[0], s[1] - v[1]], [0, 0]), n = Math.hypot(...l), dir = n > 0.03 ? l.map((v) => v / n) : [0, 1], real = M.path > GEST.FLICK, o = finish(true, real); if (!real) missed(o.hint); A.sfx('throw', { vol: 0.9 }); g.fx.buzz([12, 8, 24]); o.out({ dir, real, ...axes() }); };
   T.step = (dt) => {
-    if (W.t > calmAt) { if (sens0 !== null) g.input.sens = sens0; sens0 = null; calmAt = Infinity; }
-    const o = T.on; if (!o) return; const t = W.t - o.at; if (!P.enabled || o.need && !o.need()) { finish(false); return; } o.idle = T.down ? 0 : o.idle + dt; [o.x, o.y, o.dx, o.dy] = [M.x, M.y, M.dx, M.dy]; M.dx = M.dy = 0; const moved = Math.hypot(o.dx, o.dy);
-    show(teach(o.hint) && t > 0.3 && M.path < GEST.FLICK * 1.5 ? o.hint : null); reach(o.sway ? o.sway(o)[0] : o.x, o.sway ? o.sway(o)[1] : o.y);
-    if (o.kind === 'flick') { if (t < GEST.READY) return; if (!T.down && M.path > GEST.FLICK || Math.hypot(M.x, M.y) > GEST.FAR || !T.down && o.taps > 0 || o.idle > GEST.WAIT || t > 9) toss(); return; }
+    if (W.t > calmAt && !ptr) { if (sens0 !== null) g.input.sens = sens0; sens0 = null; calmAt = Infinity; }
+    const o = T.on; if (!o) return; const t = W.t - o.at; if (!P.enabled || o.need && !o.need()) { finish(false); return; } const down = T.down || o.kind === 'track' && W.t < (o.coast ?? 0); o.idle = down ? 0 : o.idle + dt; [o.x, o.y, o.dx, o.dy] = [M.x, M.y, M.dx, M.dy]; M.dx = M.dy = 0; const moved = Math.hypot(o.dx, o.dy);
+    show((teach(o.hint) || o.teach) && t > 0.3 && M.path < GEST.FLICK * 1.5 ? o.hint : null); reach(o.sway ? o.sway(o)[0] : o.x, o.sway ? o.sway(o)[1] : o.y);
+    if (o.kind === 'flick') { o.held = T.down && M.path < GEST.FLICK ? o.held + dt : 0; if (t < GEST.READY) return; if (!T.down && M.path > GEST.FLICK || Math.hypot(M.x, M.y) > GEST.FAR || !T.down && o.taps > 0 || o.idle > GEST.WAIT || o.held > GEST.HOLD || t > 9) toss(); return; }
     if (o.kind === 'shake') { if (T.down && moved < 0.002) o.held += dt; const k = Math.floor(M.path / GEST.BEAT) + Math.floor(o.held / GEST.SLOW) + o.extra; if (k > (o.hit ?? 0)) { o.hit = (o.hit ?? 0) + 1; o.beat(o.beats++, [o.dx, o.dy]); if (T.on !== o) return; if (o.beats >= o.n) { finish(); o.done?.(); return; } } if (o.idle > GEST.LEAVE) { missed(o.hint); finish(false); }; return; }
     if (o.kind === 'pull') { if (T.down && moved < 0.002) o.lazy += dt / GEST.LAZY; o.k = clamp(Math.max(0, o.y) / GEST.PULL + o.lazy, 0, 1); o.tick?.(o.k, dt); if (o.k >= 1) { finish(); o.done(); return; } if (!T.down) { M.y = Math.max(0, M.y - dt * 0.8); o.lazy = Math.max(0, o.lazy - dt * 0.25); } if (o.idle > GEST.LEAVE) { missed(o.hint); finish(false); }; return; }
-    o.still = moved > 0.002 ? 0 : (o.still ?? 0) + dt; o.tick(dt, o, T.down); if (T.on !== o) return; if (o.k >= 1) { finish(); o.done(); return; } if (o.idle > GEST.LEAVE) { missed(o.hint); finish(false); };
+    o.still = moved > 0.002 ? 0 : (o.still ?? 0) + dt; o.tick(dt, o, down); if (T.on !== o) return; if (o.k >= 1) { finish(); o.done(); return; } if (o.idle > GEST.LEAVE) { missed(o.hint); finish(false); };
   };
   void turned; return T;
 }
