@@ -46,7 +46,7 @@ export function createTutor(steps, bus, { wait = 1.2, strong = 6, pause = 0.9, n
 }
 
 /** Читы: одно место, где они включаются, — кнопкой, ссылкой или из консоли. Правила игры слушают события cheat {id, on, n, to} и nofail {on}. */
-export function createCheats({ go = [], onGo, onUnlock, onNofail, onMoney, extra = [] } = {}, { emit, unlock, money, tutor = () => null, nofail }) {
+export function createCheats({ go = [], onGo, onUnlock, onNofail, onMoney, extra = [] } = {}, { emit, unlock, money, tutor = () => null, reset = () => {}, nofail }) {
   const places = () => (typeof go === 'function' ? go() : go).map((x) => typeof x === 'string' ? { id: x, label: x } : { label: x.title ?? x.id, ...x });
   const C = {
     places, extra, get nofail() { return nofail(); },
@@ -55,6 +55,8 @@ export function createCheats({ go = [], onGo, onUnlock, onNofail, onMoney, extra
     unlock(on = true) { unlock(on); emit('cheat', { id: 'unlock', on }); onUnlock?.(on); return on; },
     setNofail(on = true) { nofail(on); emit('cheat', { id: 'nofail', on }); onNofail?.(on); return on; },
     money(n = 100) { if (onMoney) onMoney(n); else money(n); emit('cheat', { id: 'money', n }); },
+    /** Вернуть вещи и людей на места, мешок пуст; игрок остаётся, где был. */
+    reset() { reset(); emit('cheat', { id: 'reset' }); },
     skipTutor() { tutor()?.skip(); emit('cheat', { id: 'skiptutor' }); }, replayTutor() { tutor()?.start(); emit('cheat', { id: 'replaytutor' }); },
     /** Всё из ссылки разом; go — последним, чтобы место уже было открыто. → чего не нашлось */
     apply(f) { const bad = []; if (f.unlock) C.unlock(true); if (f.nofail) C.setNofail(true); if (f.skiptutor) C.skipTutor(); for (const x of extra) if (f.rest.includes(x.id)) x.on?.(); if (f.go !== null && !C.go(f.go)) bad.push(f.go); return bad; },

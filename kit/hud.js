@@ -1,11 +1,12 @@
 /* kit/hud.js — экран: задания, валюта, уровень, шкалы, маркеры, облачка, карточки, кнопки. Цвета и шрифт — theme.hud. */
+import { edgeOf } from './edge.js';
 import { clamp } from './math.js';
 
 const S = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const PALM = '<path d="M7 11.5V6.2a1.5 1.5 0 0 1 3 0V10M10 10V4.4a1.5 1.5 0 0 1 3 0V10M13 10V5.2a1.5 1.5 0 0 1 3 0v5.3M16 10.8V7.6a1.5 1.5 0 0 1 3 0v6.6c0 3.9-2.4 6.6-6.2 6.6-3 0-4.6-1.3-5.9-3.8L4.6 13a1.5 1.5 0 0 1 2.6-1.4l1.3 2"/>';
 export const ICONS = {
   turn: S('<path d="M19 14a7 7 0 1 0-2.200 5M19.500 8.500V14H14"/>'),
-  grab: S(PALM), drop: S('<path d="M12 3v11M7.5 10 12 14.5 16.5 10M4 20h16"/>'), throw: S('<circle cx="17.2" cy="6.8" r="3.4" fill="currentColor"/><path d="M3.5 19.5C5 13.5 8 10 12 8.6M3.5 13.5c.8-2.6 2-4.4 3.8-5.8"/>'),
+  grab: S(PALM), hide: S('<path d="M4 4l16 16M9.6 5.700A9.500 9.500 0 0 1 12 5.400c5 0 8.300 4 9.500 6.600a13 13 0 0 1-2.700 3.700M6.300 7.500A13.500 13.500 0 0 0 2.500 12c1.200 2.600 4.500 6.600 9.500 6.600 1.600 0 3-.4 4.300-1M10 10.100a2.800 2.800 0 0 0 3.900 3.900"/>'), unhide: S('<path d="M13 4H6.500A1.500 1.500 0 0 0 5 5.500v13A1.500 1.500 0 0 0 6.500 20H13M10.500 12H20M16.500 8.200 20.300 12l-3.800 3.800"/>'), sack: S('<path d="M8.5 8C5 11 3.500 14 3.700 17c.2 2.700 2.800 3.500 8.300 3.500s8.100-.8 8.300-3.500c.2-3-1.300-6-4.800-9Z"/><path d="M7.500 8h9M9 8 7.800 3.800l2.700 1.100L12 3.500l1.500 1.400 2.700-1.100L15 8"/>'), drop: S('<path d="M12 3v11M7.5 10 12 14.5 16.5 10M4 20h16"/>'), throw: S('<circle cx="17.2" cy="6.8" r="3.4" fill="currentColor"/><path d="M3.5 19.5C5 13.5 8 10 12 8.6M3.5 13.5c.8-2.6 2-4.4 3.8-5.8"/>'),
   hit: S('<rect x="8.2" y="8.6" width="11" height="9.6" rx="3.4" fill="currentColor" stroke="none"/><path d="M4.6 7 2.6 5.4M5.4 11.6H2.4M9 5.2 8.2 2.6M14 5V2.4M19 6.4l1.6-2"/><path d="M11.6 9v3.4M14.6 9v3.4" stroke="var(--ink)" stroke-width="1.5"/>'),
   jump: S('<path d="M5.5 11.5 12 5l6.5 6.5M5.5 18.5 12 12l6.5 6.5"/>'), use: S('<path d="M10 11V4.6a1.6 1.6 0 0 1 3.2 0V11M13.2 10.4a1.5 1.5 0 0 1 3 0v1M16.2 11a1.5 1.5 0 0 1 3 0v3.4c0 3.8-2.3 6.4-5.8 6.4-2.8 0-4.4-1.2-5.6-3.5l-2.2-4a1.5 1.5 0 0 1 2.6-1.4L10 13.4"/><path d="M7.4 5.8a4.4 4.4 0 0 1 8.4 0" stroke-width="1.8"/>'),
   wear: S('<path d="M3 16.5c5.5 2.6 12.500 2.600 18 0M6.200 16.500C6.200 10 8.400 6 12 6s5.800 4 5.800 10.500M6.400 13.200c3.600 1.200 7.600 1.200 11.200 0"/>'), camera: S('<rect x="3" y="7" width="18" height="12.500" rx="3"/><circle cx="12" cy="13.200" r="3.500"/><path d="M8.500 7 10 4.500h4L15.500 7"/>'), menu: S('<path d="M4.500 7h15M4.500 12h15M4.500 17h15"/>'), roar: S('<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500ZM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>'), whistle: S('<circle cx="9.500" cy="14" r="5.500"/><path d="M9.500 8.500H21v4h-6.300M12 3.500v2M16 3.500l-1 2"/>'), star: S('<path d="m12 3.500 2.600 5.400 5.900.8-4.300 4.100 1 5.900-5.200-2.800-5.200 2.800 1-5.900L3.500 9.700l5.900-.8Z" fill="currentColor"/>'), flash: S('<path d="M13 2.500 5 13.500h6l-1 8 8-11h-6Z" fill="currentColor"/>'),
@@ -14,11 +15,14 @@ const el = (cls, html = '', tag = 'div') => { const e = document.createElement(t
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const icon = (x) => !x ? '' : ICONS[x] ?? (/^<svg/.test(x) ? x : `<span class="em">${esc(x)}</span>`);
 
-export function createHud({ root, W, view, bus, theme, t, onPause }) {
+export function createHud({ root, screen, W, view, bus, theme, t, onPause }) {
   const hud = el('hud'); root.append(hud); for (const [k, v] of Object.entries(theme.hud ?? {})) root.style.setProperty('--' + k, typeof v === 'number' ? v + 'px' : theme.palette?.[v] ?? v);
   const dot = el('dot'), tasksE = el('tasks'), top = el('top'), row = el('row'), meters = el('meters'), toasts = el('toasts'), hintE = el('hint'), menuB = el('menu-b', ICONS.menu, 'button'), finder = el('finder'); top.append(row); row.append(menuB); hud.append(finder, dot, meters, tasksE, top, toasts, hintE); menuB.setAttribute('aria-label', 'Menu');
   const H = { root: hud, finderEl: finder, menuButton: menuB, icons: ICONS, moneyIcon: theme.money ?? '🪙' };
   const bump = (e) => { e.classList.remove('bump'); void e.offsetWidth; e.classList.add('bump'); };
+
+  /** Ждём загрузку под чёрным экраном: три точки. Появляются через полсекунды — короткое ожидание не мигает. */
+  let busy = null; H.busy = (on) => { if (!on) { busy?.remove(); busy = null; } else if (!busy) hud.append(busy = el('busy', '<i></i><i></i><i></i>')); };
 
   // ---------- задания ----------
   let T = null, off = null; const cards = new Map();
@@ -44,7 +48,7 @@ export function createHud({ root, W, view, bus, theme, t, onPause }) {
   // ---------- метки в мире ----------
   const marks = new Map(), bubbles = new Map();
   /** Маркер с расстоянием: pos — [x,y,z], id предмета, зоны, персонажа или функция → точка; null — убрать. id — чтобы держать несколько. */
-  H.marker = (pos, label = '', { id = 'main', lift = 0.35 } = {}) => { let m = marks.get(id); if (!pos) { m?.e.remove(); marks.delete(id); return; } if (!m) { m = { e: el('mark', '<i></i><b></b>') }; hud.append(m.e); marks.set(id, m); } Object.assign(m, { pos, label, lift }); };
+  H.marker = (pos, label = '', { id = 'main', lift = 0.35 } = {}) => { let m = marks.get(id); if (!pos) { m?.e.remove(); marks.delete(id); return; } if (!m) { m = { e: el('mark', '<i></i><u><svg viewBox="0 0 40 40"><path d="M9 6 31 20 9 34l5-14Z"/></svg></u><b></b>') }; hud.append(m.e); marks.set(id, m); } Object.assign(m, { pos, label, lift }); };
   H.bubble = (c, what, sec) => { let b = bubbles.get(c); if (what === null || what === undefined) { b?.e.remove(); bubbles.delete(c); return; } if (!b) { b = { e: el('bubble') }; hud.append(b.e); bubbles.set(c, b); } b.e.innerHTML = Array.isArray(what) ? `<div class="ics">${what.map((x) => x === 'noise' ? '<div class="noise"></div>' : `<span>${/^</.test(x) ? x : esc(x)}</span>`).join('')}</div>` : esc(t(what)); b.until = W.t + sec; b.w = 0; };
   const pings = new Map();
   /** Указатель на источник: в кадре — волны на месте, за кадром — стрелка и волны у того края, куда повернуть. pos — как у marker; sec — сколько (Infinity — пока не уберут),
@@ -58,11 +62,17 @@ export function createHud({ root, W, view, bus, theme, t, onPause }) {
   H.toast = (text, { sec = 1.8, icon: ic, big = false } = {}) => { const e = el('toast' + (big ? ' big' : ''), (ic ? `${esc(ic)} ` : '') + esc(t(text))); e.style.setProperty('--sec', sec + 's'); toasts.append(e); while (toasts.children.length > 3) toasts.firstChild.remove(); setTimeout(() => e.remove(), sec * 1000); };
   H.hint = (text) => { hintE.textContent = text ? t(text) : ''; };
   let over = null;
+  /** Ползунок в карточке: { label, slider: { min, max, step, value, mark, on(v) } }. Своими касаниями: кадр бывает повёрнут, а ползунок браузера этого не любит. */
+  const slider = ({ label, slider: o }) => {
+    const e = el('slide', '<b></b><em></em><div class="line"><u></u><i></i></div>'), line = e.querySelector('.line'), n = o.step ? Math.max(0, Math.ceil(-Math.log10(o.step))) : 2; let v = o.value, id = null; e.querySelector('b').textContent = t(label);
+    const paint = () => { e.style.setProperty('--v', (v - o.min) / (o.max - o.min)); e.querySelector('em').textContent = '×' + v.toFixed(Math.min(n, 2)).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''); }, put = (x) => { const r = screen.rect(line); let q = o.min + clamp((x - r.x) / r.width) * (o.max - o.min); if (o.mark !== undefined && Math.abs(q - o.mark) < (o.max - o.min) * 0.03) q = o.mark; else if (o.step) q = Math.round(q / o.step) * o.step; q = clamp(+q.toFixed(4), o.min, o.max); if (q !== v) { v = q; paint(); o.on?.(v); } };
+    e.addEventListener('pointerdown', (ev) => { ev.preventDefault(); id = ev.pointerId; try { e.setPointerCapture(id); } catch { /* нет захвата */ } put(screen.at(ev)[0]); }); e.addEventListener('pointermove', (ev) => { if (ev.pointerId === id) put(screen.at(ev)[0]); }); for (const k of ['pointerup', 'pointercancel', 'lostpointercapture']) e.addEventListener(k, () => { id = null; }); paint(); return e;
+  };
   /** Карточка поверх игры. buttons: [{ id, label, kind: 'alt' | 'cheat' | 'chip', keep } | { head: 'Подзаголовок' }]; cls — свой класс; возвращает обещание с id нажатой. pause: false — мир не останавливать. */
   H.card = ({ title, text, icon: ic, image, buttons = [{ id: 'ok', label: 'OK' }], pause = true, html, cls = '' } = {}) => new Promise((done) => {
     H.close(); const o = over = el('over'), c = el('card ' + cls); o.append(c); c.innerHTML = (ic ? `<div class="icon">${esc(ic)}</div>` : '') + (title ? `<h2>${esc(t(title))}</h2>` : '') + (text ? `<p>${esc(t(text))}</p>` : '') + (html ?? ''); if (image) { const i = image.nodeName ? image : Object.assign(new Image(), { src: image }); i.classList.add('pic'); c.prepend(i); }
     const box = el('btnsrow'); c.append(box); const end = (id) => { if (over === o) over = null; o.remove(); if (pause) onPause(false); done(id); }; o.end = end;
-    for (const b of buttons) { if (b.head) { const h = el('head'); h.textContent = t(b.head); box.append(h); continue; } const e = el('go ' + (b.kind ?? ''), '', 'button'); e.textContent = t(b.label); e.addEventListener('click', () => { if (b.keep) { const r = b.keep(e); if (typeof r === 'string') e.textContent = t(r); } else end(b.id ?? b.label); }); box.append(e); } root.append(o); if (pause) onPause(true);
+    for (const b of buttons) { if (b.head) { const h = el('head'); h.textContent = t(b.head); box.append(h); continue; } if (b.slider) { box.append(slider(b)); continue; } const e = el('go ' + (b.kind ?? ''), '', 'button'); e.textContent = t(b.label); e.addEventListener('click', () => { if (b.keep) { const r = b.keep(e); if (typeof r === 'string') e.textContent = t(r); } else end(b.id ?? b.label); }); box.append(e); } root.append(o); if (pause) onPause(true);
   });
   H.close = (id = null) => over?.end(id); Object.defineProperty(H, 'opened', { get: () => !!over });
   H.show = (what, on) => { const e = { tasks: tasksE, dot, top, meters }[what]; if (!e) throw new Error('Нет части экрана ' + what); e.style.display = on ? '' : 'none'; };
@@ -70,7 +80,12 @@ export function createHud({ root, W, view, bus, theme, t, onPause }) {
 
   H.frame = (dt) => {
     dot.classList.toggle('on', !!W.player.aim); if (purse && shown !== goal) { shown += Math.sign(goal - shown) * Math.max(1, Math.abs(goal - shown) * dt * 6); if (Math.abs(goal - shown) < 1) shown = goal; purse.lastChild.textContent = Math.round(shown); }
-    for (const [id, m] of marks) { const p = typeof m.pos === 'function' ? m.pos() : Array.isArray(m.pos) ? m.pos : W.spotOf(m.pos); m.e.style.display = p ? '' : 'none'; if (!p) continue; const q = [p[0], p[1] + m.lift, p[2]], s = pin(q, 40, 44, 6), d = Math.hypot(p[0] - W.player.pos[0], p[2] - W.player.pos[2]), txt = `${m.label ? t(m.label) + ' ' : ''}${d.toFixed(1)}m`; if (m.txt !== txt) m.e.lastChild.textContent = m.txt = txt; put(m.e, s.x, s.y + Math.sin(performance.now() / 260) * 3); }
+    for (const m of marks.values()) {
+      const p = typeof m.pos === 'function' ? m.pos() : Array.isArray(m.pos) ? m.pos : W.spotOf(m.pos); m.e.style.display = p ? '' : 'none'; if (!p) { m.way = null; continue; }
+      const P = W.player, v = [p[0] - P.pos[0], p[2] - P.pos[2]], w = edgeOf(view.toScreen([p[0], p[1] + m.lift, p[2]]), v, P.yaw, view.size, m.way), d = Math.hypot(...v), up = p[1] - P.pos[1], fl = up > 2.4 ? ' ↑' : up < -1.2 ? ' ↓' : '', txt = `${m.label ? t(m.label) + ' ' : ''}${d.toFixed(1).replace('.', t('.'))}${t('m')}${fl}`;
+      if (m.txt !== txt) m.e.lastChild.textContent = m.txt = txt; if (!m.way) { m.x = w.x; m.y = w.y; m.since = 9; } else m.since = w.out === m.way.out ? m.since + dt : 0; if (!m.way || w.out !== m.way.out) m.e.className = 'mark' + (w.out ? ' out ' + w.out : ''); m.way = w;
+      const k = !w.out && m.since > 0.25 ? 1 : 1 - Math.exp(-dt * 16); m.x += (w.x - m.x) * k; m.y += (w.y - m.y) * k; m.e.style.transform = `translate(${m.x.toFixed(1)}px, ${(m.y + (w.out ? 0 : Math.sin(performance.now() / 260) * 3)).toFixed(1)}px)`;      // въехала в кадр — доезжает до цели, дальше держится за неё намертво
+    }
     for (const [id, m] of pings) {
       if (performance.now() > m.until) { m.e.remove(); pings.delete(id); continue; } const p = typeof m.pos === 'function' ? m.pos() : Array.isArray(m.pos) ? m.pos : W.spotOf(m.pos); m.e.style.display = p ? '' : 'none'; if (!p) continue;
       const [X, Y] = view.size, s = view.toScreen(p), v = [p[0] - W.player.pos[0], p[2] - W.player.pos[2]], side = -(v[0] * Math.cos(W.player.yaw) - v[1] * Math.sin(W.player.yaw)) > 0 ? -1 : 1, inside = s.front && s.x > 30 && s.x < X - 30 && s.y > 60 && s.y < Y - 60;

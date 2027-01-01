@@ -171,6 +171,7 @@ export function build(parts, { pal = null, shade = 0.16, cell } = {}) {
     const k = 1 - shade * (1 - clamp((M.pos[i * 3 + 1] - lo[1]) / (hi[1] - lo[1]))) ** 1.5 * (1 - M.glow[i]);
     M.col[i * 4] *= k; M.col[i * 4 + 1] *= k; M.col[i * 4 + 2] *= k;
   }
+  for (const M of [body, glass]) for (const [k, a] of Object.entries(M)) if (Array.isArray(a)) M[k] = k === 'idx' ? Uint32Array.from(a) : k === 'pos' ? Float64Array.from(a) : Float32Array.from(a);      // числа плотно: обычный массив держит вдвое больше и запас на рост
   return { body, glass: glass.idx.length ? glass : null, box: { c: lo.map((v, i) => (v + hi[i]) / 2), h: lo.map((v, i) => (hi[i] - v) / 2) } };
 }
 
@@ -181,6 +182,7 @@ export function colliderOf(model, parts, shape) {
   if (shape === 'ball' || (!shape && one)) return { t: 'ball', c, r: (h[0] + h[1] + h[2]) / 3 };
   if (shape === 'box') return { t: 'box', c, h };
   if (shape === 'cyl') return { t: 'cyl', c, r: Math.max(h[0], h[2]), h: h[1] };
+  if (model.hull) return { t: 'hull', c, h, pts: model.hull };      // посчитана при сборке (tools/pack) этим же кодом
   // оболочка по крайним точкам: ровные пояса по восемь направлений. Низ и верх получаются плоскими площадками, без узких косых граней —
   // на них Rapier даёт дрожь, и предмет не засыпает
   const pts = model.glass ? [...model.body.pos, ...model.glass.pos] : model.body.pos, uniq = new Map(), wide = Math.min(h[0], h[2]) / h[1], gap = Math.max(...h) * 0.07;
@@ -191,3 +193,13 @@ export function colliderOf(model, parts, shape) {
   }
   return { t: 'hull', c, h, pts: new Float32Array([...uniq.values()].flat()) };
 }
+/** Соседние вершины — одна: остаётся ближайшая к середине клетки. → новый список треугольников по тем же вершинам. */
+export function coarse(pos, idx, cell, from = 0, to = idx.length, tag = null) {      // tag(i) — что ещё не сливать: другой кусок развёртки, другой цвет
+  const n = pos.length / 3, by = new Map(), key = tag ? (i) => Math.floor(pos[i * 3] / cell) + ',' + Math.floor(pos[i * 3 + 1] / cell) + ',' + Math.floor(pos[i * 3 + 2] / cell) + '|' + tag(i) : (i) => Math.floor(pos[i * 3] / cell) * 73856093 ^ Math.floor(pos[i * 3 + 1] / cell) * 19349663 ^ Math.floor(pos[i * 3 + 2] / cell) * 83492791;
+  if (seat.length < n) { seat = new Int32Array(n * 2); seen = new Int32Array(n * 2); turn = 0; } const own = ++turn, list = [], X = [], Y = [], Z = [], N = [], best = [], D = [];      // место вершины в клетках; общий буфер на все вызовы: зовут сотнями на одну сетку
+  for (let t = from; t < to; t++) { const i = idx[t]; if (seen[i] === own) continue; seen[i] = own; list.push(i); const k = key(i); let c = by.get(k); if (c === undefined) { by.set(k, c = X.length); X.push(0); Y.push(0); Z.push(0); N.push(0); best.push(-1); D.push(1e9); } X[c] += pos[i * 3]; Y[c] += pos[i * 3 + 1]; Z[c] += pos[i * 3 + 2]; N[c]++; seat[i] = c; }
+  for (const i of list) { const c = seat[i], d = (pos[i * 3] - X[c] / N[c]) ** 2 + (pos[i * 3 + 1] - Y[c] / N[c]) ** 2 + (pos[i * 3 + 2] - Z[c] / N[c]) ** 2; if (d < D[c]) { D[c] = d; best[c] = i; } }
+  const out = [], M = X.length, small = M < 2e5, had = new Set(); for (let t = from; t < to; t += 3) { let u = seat[idx[t]], v = seat[idx[t + 1]], w = seat[idx[t + 2]]; if (u === v || v === w || u === w) continue; const a = best[u], b = best[v], c = best[w]; if (b < a && b < c) [u, v, w] = [v, w, u]; else if (c < a && c < b) [u, v, w] = [w, u, v]; const k = small ? (u * M + v) * M + w : u + ',' + v + ',' + w; if (had.has(k)) continue; had.add(k); out.push(best[u], best[v], best[w]); }
+  return out;
+}
+let seat = new Int32Array(0), seen = seat, turn = 0;

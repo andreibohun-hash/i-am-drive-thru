@@ -17,8 +17,9 @@ export const FEEL = {
   CONE: 11,              // градусов: полуугол притяжения прицела к предмету
   CONE_NEAR: 20,         // то же вплотную (ближе 0,8 м)
   TAP_CONE: 5.5,         // промах пальца мимо предмета, который прощается при тапе
-  LUNGE: 2.4,            // м: на столько дальше вытянутой руки тап всё равно берёт — игрок сам подходит
-  LUNGE_SEC: 1.6,        // с: дольше не идём
+  LUNGE: 2.4,            // м: на столько дальше вытянутой руки тап ещё понимает, о чём речь, — событие far
+  SMALL: 4.6,            // градусов (29 px на экране телефона): мелочь не дальше этого от пальца важнее крупного, на что он попал, — чулок, а не камин; печенье, а не тарелка
+  SMALL_AIM: 6,          // то же у прицела в центре — для кнопки
   STICKY: 3,             // градусов форы у предмета, который уже в прицеле: цель не мигает между соседями
   THROW: 12.5,           // м/с: бросок лёгкого предмета
   THROW_PER_KG: 0.9,     // настолько медленнее за каждый килограмм
@@ -32,6 +33,7 @@ export const FEEL = {
   PUNCH_REACH: 1.9,      // м
   PUNCH_LAG: 0.08,       // с: от нажатия до касания — столько летит кулак
   REST: 0.4,             // с покоя в зоне до события place
+  MODELS: 240,           // столько разных моделей держим готовыми, лишние забываем при props.remove
   GHOST: 0.35,           // с: брошенное не задевает самого игрока
 };
 // трение, упругость, громкость, с какой скорости бьётся по умолчанию
@@ -49,14 +51,14 @@ const GR = {
 };
 const V = (a) => ({ x: a[0], y: a[1], z: a[2] }), QV = (q) => ({ x: q[0], y: q[1], z: q[2], w: q[3] });
 const A = (v) => [v.x, v.y, v.z], AQ = (q) => [q.x, q.y, q.z, q.w];
-const turnOf = (o) => o.rot ? qEuler(...o.rot) : qEuler(0, o.yaw ?? 0, 0);
+const turnOf = (o) => o.q ? [...o.q] : o.rot ? qEuler(...o.rot) : qEuler(0, o.yaw ?? 0, 0);
 
 export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   const g = pl.gravity ?? 9.8, R = new RAPIER.World({ x: 0, y: -g, z: 0 }), eq = new RAPIER.EventQueue(true), Ray = RAPIER.Ray, CD = RAPIER.ColliderDesc, BD = RAPIER.RigidBodyDesc;
   R.timestep = FEEL.STEP;
   const names = new Map(), byCol = new Map(), models = new Map(), timers = [];
-  let auto = 0, mute = true;
-  const W = { R, t: 0, dt: FEEL.STEP, statics: [], props: [], npcs: [], zones: [], mute: (v) => { mute = v; } };
+  let auto = 0, mute = true, built = false;      // built — поставили новое неподвижное: дороги людей пересчитаются, как только его увидит мир
+  const W = { R, t: 0, dt: FEEL.STEP, statics: [], props: [], npcs: [], zones: [], lib: new Map(), spots: new Map(), mute: (v) => { mute = v; } };
   const uid = (tag, list) => { const base = tag ?? 'obj', n = (names.get(base) ?? 0) + 1; names.set(base, n); const id = n === 1 ? base : `${base}-${n}`; return list.some((o) => o.id === id) ? uid(tag, list) : id; };      // ball, ball-2, ball-3: порядок создания — и есть имя, id не меняется никогда
   const emit = (kind, d) => { if (!mute) return bus.emit(kind, { t: W.t, ...d }); };
   const about = (p, by) => ({ id: p.id, tag: p.tag, by: by ?? p.by ?? 'world', pos: [...p.pos] });
@@ -66,13 +68,16 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   const modelOf = (parts, opt) => { const key = JSON.stringify([parts, opt]); let m = models.get(key); if (!m) models.set(key, m = build(parts, { pal, ...opt })); return m; };
 
   // ---------- неподвижное ----------
-  const colDesc = (s) => s.t === 'ball' ? CD.ball(s.r) : s.t === 'box' ? CD.cuboid(...s.h) : s.t === 'cyl' ? CD.cylinder(s.h, s.r) : CD.convexHull(s.pts) ?? CD.cuboid(...s.h);
+  const colDesc = (s) => s.t === 'mesh' ? CD.trimesh(s.pts, s.idx) : s.t === 'ball' ? CD.ball(s.r) : s.t === 'box' ? CD.cuboid(...s.h) : s.t === 'cyl' ? CD.cylinder(s.h, s.r) : CD.convexHull(s.pts) ?? CD.cuboid(...s.h);
   function fixed(o, shape, q, p, clear) {      // коллайдер неподвижной вещи: p, q — место модели; clear — прозрачная для взгляда
-    const m = MATS[o.mat ?? 'wood'], off = shape.t === 'hull' ? [0, 0, 0] : qRot(q, shape.c);
+    built = true;
+    const m = MATS[o.mat ?? 'wood'], off = shape.t === 'hull' || shape.t === 'mesh' ? [0, 0, 0] : qRot(q, shape.c);
     const c = R.createCollider(colDesc(shape).setTranslation(...add(p, off)).setRotation(QV(q)).setFriction(o.friction ?? 0.8)
       .setRestitution(o.bounce ? 0.95 : m.re * 0.6).setCollisionGroups(clear ? GR.glass : GR.static));
     byCol.set(c.handle, { static: o }); o.cols.push(c);
   }
+  /** Невидимая оболочка места: shape — { t: 'box' | 'hull' | 'mesh', … } в осях вещи. */
+  W.solid = (o, shape) => { const s = { kind: 'static', ...o, tag: o.tag ?? null, pos: [...(o.at ?? [0, 0, 0])], q: turnOf(o), cols: [], visible: false }; fixed(s, shape, s.q, s.pos, o.clear); W.statics.push(s); return s; };
   /** Модель из таблицы деталей. solid: 'parts' — каждая деталь отдельно (под столом можно пролезть), 'box' — габарит, 'hull' — оболочка, false — сквозь. */
   W.model = (o) => {
     const s = { kind: 'static', ...o, id: o.id ?? uid(o.tag ?? 'static', W.statics), tag: o.tag ?? null, pos: [...(o.at ?? [0, 0, 0])], q: turnOf(o), cols: [] };
@@ -130,7 +135,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   W.prop = (id) => W.props.find((p) => p.id === id);
   /** at — точка опоры (низ по центру). Всё остальное — в README, «g.props.add». */
   W.addProp = (o) => {
-    const model = modelOf(o.parts, {}), mat = o.mat ?? 'plastic', M = MATS[mat]; if (!M) throw new Error('Материал: нет ' + mat);
+    const model = !o.model ? modelOf(o.parts, {}) : typeof o.model === 'string' ? W.lib.get(o.model) : o.model, mat = o.mat ?? 'plastic', M = MATS[mat]; if (!M) throw new Error('Материал: нет ' + mat); if (!model) throw new Error('Модель: нет ' + o.model);
     const use = o.use === true ? {} : typeof o.use === 'string' ? { [o.use]: true } : typeof o.use === 'function' ? { fn: o.use } : o.use ?? null;
     const moves = !!use && !!(use.move || use.turn), hold = o.fixed || moves;
     const p = {
@@ -139,7 +144,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     };
     if (p.brk) p.hp = p.brk.hits;
     p.size = Math.max(...model.box.h) * 2;
-    const shape = colliderOf(model, o.parts, o.shape), B = hold ? BD.kinematicPositionBased() : BD.dynamic();
+    const shape = colliderOf(model, o.parts ?? [], o.shape), B = hold ? BD.kinematicPositionBased() : BD.dynamic();
     p.body = R.createRigidBody(B.setTranslation(...p.pos).setRotation(QV(p.q)).setLinearDamping(o.damp ?? 0.05).setAngularDamping(shape.t === 'ball' ? 0.55 : 0.9));
     const off = shape.t === 'hull' ? [0, 0, 0] : shape.c, c = colDesc(shape).setTranslation(...off).setFriction(o.friction ?? M.fr).setRestitution(o.bounce ?? M.re).setMass(p.mass).setCollisionGroups(GR.prop).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
     p.col = R.createCollider(c, p.body); byCol.set(p.col.handle, { prop: p });
@@ -155,19 +160,26 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   const place = (p, pos, q) => { p.pos = [...pos]; p.q = [...q]; p.body.setTranslation(V(pos), true); p.body.setRotation(QV(q), true); };
   /** Переставить предмет: pos — точка опоры. */
   W.move = (p, pos, q = p.q) => { place(p, pos, q); p.prev = { pos: [...pos], q: [...q] }; p.v = [0, 0, 0]; p.fresh = false; p.body.setLinvel(V([0, 0, 0]), true); p.body.setAngvel(V([0, 0, 0]), true); };
+  /* Висит само (картина, тарелка внутри микроволновки): тело стоит намертво, пока его не возьмут, не толкнут или не заденут. */
+  const pin = (p) => { p.pinned = true; p.body.setBodyType(RAPIER.RigidBodyType.Fixed, false); };
+  const unpin = (p) => { if (!p.pinned) return; p.pinned = false; p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); };
+  const asleep = (p) => p.pinned || p.body.isSleeping();
   function enable(p, on) {
+    unpin(p);
     if (p.body.isEnabled() === on) return;
     if (!on) wakeAround(p);
     p.body.setEnabled(on);
     if (on) { p.body.wakeUp(); p.still = 0; }
   }
-  const wakeAround = (p) => { const b = p.model.box; R.intersectionsWithShape(V(center(p)), QV(p.q), new RAPIER.Cuboid(b.h[0] + 0.04, b.h[1] + 0.06, b.h[2] + 0.04), (c) => { const o = byCol.get(c.handle)?.prop; if (o && o !== p && !o.fixed) o.body.wakeUp(); return true; }); };
+  const wakeAround = (p) => { const b = p.model.box; R.intersectionsWithShape(V(center(p)), QV(p.q), new RAPIER.Cuboid(b.h[0] + 0.04, b.h[1] + 0.06, b.h[2] + 0.04), (c) => { const o = byCol.get(c.handle)?.prop; if (o && o !== p && !o.fixed) { if (o.pinned) { const d = qRot(qInv(p.q), sub(center(o), center(p))); if (Math.abs(d[0]) < b.h[0] && Math.abs(d[2]) < b.h[2] && d[1] > -b.h[1]) unpin(o); } else o.body.wakeUp(); } return true; }); };
   const ghost = (p) => { p.col.setCollisionGroups(GR.ghost); p.ghostUntil = W.t + FEEL.GHOST; };
   W.removeProp = (p) => {
+    if (p.state === 'sack') W.sack?.forget(p);
     if (P.held === p) P.held = null;
     for (const n of W.npcs) if (n.held === p) n.held = null;
     for (const z of W.zones) z.in.delete(p.id);
     byCol.delete(p.col.handle); wakeAround(p); R.removeRigidBody(p.body); p.state = 'gone'; W.props.splice(W.props.indexOf(p), 1);
+    if (models.size > FEEL.MODELS && !W.props.some((q) => q.model === p.model)) for (const [k, m] of models) if (m === p.model) { models.delete(k); break; }
   };
   /** Разбить: осколки рисует картинка, тело исчезает до reset(). */
   W.breakProp = (p, by) => {
@@ -186,8 +198,8 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   // ---------- игрок ----------
   const eyeH = pl.eye ?? 1.5, rad = pl.radius ?? 0.28;
   const P = W.player = {
-    kind: 'player', id: 'player', tag: 'player', eye: eyeH, radius: rad, height: Math.max(eyeH + 0.12, rad * 2 + 0.05), speed: pl.speed ?? 3.4, jump: pl.jump ?? 1, reach: pl.reach ?? 2.2, float: pl.hold === 'float', climb: pl.climb ?? FEEL.CLIMB,
-    pos: [...(pl.at ?? [0, 0, 0])], prev: [0, 0, 0], vel: [0, 0, 0], yaw: (pl.yaw ?? 0) * DEG, pitch: (pl.pitch ?? 0) * DEG, move: [0, 0], grounded: true, groundAt: 0, jumpAt: -9, stepped: 0, held: null, worn: {}, enabled: true, seat: null, zones: new Set(), aim: null, aimPos: null, slow: 1, walk: null, ride: [0, 0, 0], strength: pl.strength ?? Infinity, spin: null,
+    kind: 'player', id: 'player', tag: 'player', eye: eyeH, eyeH, radius: rad, height: Math.max(eyeH + 0.12, rad * 2 + 0.05), speed: pl.speed ?? 3.4, jump: pl.jump ?? 1, reach: pl.reach ?? 2.2, float: pl.hold === 'float', climb: pl.climb ?? FEEL.CLIMB,
+    pos: [...(pl.at ?? [0, 0, 0])], prev: [0, 0, 0], vel: [0, 0, 0], yaw: (pl.yaw ?? 0) * DEG, pitch: (pl.pitch ?? 0) * DEG, move: [0, 0], grounded: true, groundAt: 0, jumpAt: -9, stepped: 0, held: null, worn: {}, enabled: true, seat: null, zones: new Set(), aim: null, aimPos: null, slow: 1, ride: [0, 0, 0], strength: pl.strength ?? Infinity, spin: null,
   };
   P.prev = [...P.pos]; P.start = { pos: [...P.pos], yaw: P.yaw };
   const half = P.height / 2 - rad, mid = () => [P.pos[0], P.pos[1] + P.height / 2 + 0.01, P.pos[2]];
@@ -197,10 +209,17 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   kcc.enableAutostep(Math.min(FEEL.STEP_UP, P.height * 0.3), 0.12, true); kcc.enableSnapToGround(0.22); kcc.setMaxSlopeClimbAngle(50 * DEG); kcc.setMinSlopeSlideAngle(55 * DEG); kcc.setApplyImpulsesToDynamicBodies(true); kcc.setCharacterMass(30);
   W.eye = () => [P.pos[0], P.pos[1] + P.eye, P.pos[2]];
   W.dir = () => dirOf(P.yaw, P.pitch);
-  P.teleport = (at, yaw) => { P.pos = [...at]; P.prev = [...at]; P.vel = [0, 0, 0]; P.seat = null; P.walk = null; if (yaw !== undefined) { P.yaw = yaw * DEG; P.pitch = 0; } P.body.setTranslation(V(mid()), true); P.jumped = W.t; };
+  P.teleport = (at, yaw) => { P.pos = [...at]; P.prev = [...at]; P.vel = [0, 0, 0]; P.seat = null; if (P.hide) W.hides.drop(); if (yaw !== undefined) { P.yaw = yaw * DEG; P.pitch = 0; } P.body.setTranslation(V(mid()), true); P.jumped = W.t; };
   // мелочь под ногами игрок отодвигает телом, а не упирается в неё
-  const blocks = (c) => { const e = byCol.get(c.handle), o = e?.prop; if (e?.npc) return !e.npc.pass; return !o || o.fixed || o.size >= 0.42 || o.mass >= 5; };
+  const blocks = (c) => { const e = byCol.get(c.handle), o = e?.prop; if (e?.npc) return !e.npc.pass && !e.npc.over; return !o || o.fixed || o.size >= 0.42 || o.mass >= 5; };
   const under = (at, up, down) => { const h = R.castRay(new Ray(V([at[0], at[1] + up, at[2]]), { x: 0, y: -1, z: 0 }), up + down, true, undefined, GR.solid, P.col, P.body); return h ? { y: at[1] + up - h.timeOfImpact, o: byCol.get(h.collider.handle) } : null; };
+  /** Встанет ли игрок в этой точке: высота пола под ней или null — занято, круто или пола нет. Двери и мелочь под ногами не мешают; strict — свободно совсем: ни двери, ни мелочи, ни человека. Вещь в руке не в счёт. */
+  const DOWN = { x: 0, y: -1, z: 0 }, TALL = new RAPIER.Capsule(Math.max(0.01, half - 0.05), rad + 0.02), ZERO = { x: 0, y: 0, z: 0, w: 1 };
+  W.stand = (at, { strict = false, up = 0.5, down = 4 } = {}) => {
+    const mine = (c) => byCol.get(c.handle)?.prop === P.held && !!P.held, hard = (c) => { const e = byCol.get(c.handle), o = e?.prop; return !e?.npc && !mine(c) && !(o?.fixed && o.use?.toggle) && blocks(c); };
+    const h = R.castRayAndGetNormal(new Ray(V([at[0], at[1] + up, at[2]]), DOWN), up + down, true, undefined, GR.solid, P.col, P.body, hard); if (!h || h.timeOfImpact <= 0 || h.normal.y < 0.64) return null;
+    const y = at[1] + up - h.timeOfImpact; return R.intersectionWithShape(V([at[0], y + P.height / 2 + 0.1, at[2]]), ZERO, TALL, undefined, GR.player, P.col, P.body, (c) => (strict ? !mine(c) : hard(c))) ? null : y;
+  };
 
   /* На персонажа напирают — он уступает дорогу: шаг вбок, в тесном проходе пятится, прижатый к стене пропускает сквозь себя. Столбом не стоит никто, кроме yields: false. */
   function yieldTo(n, gap, need, want, dt) {
@@ -217,20 +236,14 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   function stepPlayer(dt) {
     P.prev = [...P.pos];
     if (P.ride[0] || P.ride[1] || P.ride[2]) P.pos = mad(P.pos, P.ride, dt), P.body.setTranslation(V(mid()), true);      // платформа везёт игрока; его собственная скорость отдельно
+    if (P.hide) { W.hides.step(dt); P.vel = [0, 0, 0]; P.jumpAt = -9; P.grounded = true; P.groundAt = W.t; P.body.setNextKinematicTranslation(V(mid())); return; }      // сидит в укрытии: kit/hides.js
     let [mx, my] = P.enabled ? P.move : [0, 0];
-    if (P.walk) {      // тап по дальнему предмету: сами подходим и берём
-      const w = P.walk, o = w.target, c = center(o), near = W.gap(o, W.eye()) <= P.reach * 0.94;
-      if (Math.hypot(mx, my) > 0.35 || W.t > w.until || o.state !== 'free' || !P.enabled) P.walk = null;
-      else if (near) { P.walk = null; w.act(o); }
-      else w.dir = norm([c[0] - P.pos[0], 0, c[2] - P.pos[2]]);
-    }
     if (P.seat) {
       if (Math.hypot(mx, my) > 0.6 || P.jumpAt > W.t - FEEL.BUFFER) { P.jumpAt = -9; const s = P.seat; P.seat = null; P.eye = eyeH; if (s.exit) P.pos = [...s.exit]; }
       else { P.pos = mix(P.pos, P.seat.at, ease(dt, 0.09)); P.eye = lerp(P.eye, P.seat.eye ?? eyeH * 0.72, ease(dt, 0.09)); P.vel = [0, 0, 0]; P.body.setNextKinematicTranslation(V(mid())); return; }
     }
-    const l = Math.max(1, Math.hypot(mx, my)), sp = P.speed * P.slow * (P.held?.grab === 'drag' && !P.float && P.held.state === 'float' ? 0.55 : 1) * (P.held?.grab === 'two' ? 0.85 : 1), s = Math.sin(P.yaw), c = Math.cos(P.yaw);
+    const l = Math.max(1, Math.hypot(mx, my)), sp = P.speed * P.slow * (P.load ?? 1) * (P.held?.grab === 'drag' && !P.float && P.held.state === 'float' ? 0.55 : 1) * (P.held?.grab === 'two' ? 0.85 : 1), s = Math.sin(P.yaw), c = Math.cos(P.yaw);
     let want = [(mx * c - my * s) / l * sp, 0, (-mx * s - my * c) / l * sp];
-    if (P.walk) want = mul(P.walk.dir, sp);
     const k = ease(dt, P.grounded ? FEEL.RUN_TAU : FEEL.AIR_TAU);
     P.vel[0] = lerp(P.vel[0], want[0], k); P.vel[2] = lerp(P.vel[2], want[2], k);
     if (P.enabled && W.t - P.jumpAt < FEEL.BUFFER && W.t - P.groundAt < FEEL.COYOTE) {
@@ -266,11 +279,12 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     } else if (P.vel[1] > 0 && m[1] < d[1] * 0.4) P.vel[1] = 0;      // упёрлись головой
     // стена съела скорость — не копим её
     if (Math.hypot(m[0], m[2]) < Math.hypot(d[0], d[2]) * 0.5) { P.vel[0] = m[0] / dt; P.vel[2] = m[2] / dt; }
-    for (const n of W.npcs) if (n.state === 'up') {      // персонаж надвинулся — мягко расходимся
+    for (const n of W.npcs) if (n.state === 'up') {      // оказались друг в друге — отходит персонаж, игрока никто не двигает
       const gap = flat(P.pos, n.pos), need = rad + n.radius + 0.02;
       yieldTo(n, gap, need, want, dt);
       if (n.pass) continue;
-      if (gap < need && Math.abs(P.pos[1] - n.pos[1]) < 1.2) { const a = gap > 0.01 ? norm([P.pos[0] - n.pos[0], 0, P.pos[2] - n.pos[2]]) : [1, 0, 0]; kcc.computeColliderMovement(P.col, V(mul(a, Math.min(0.06, need - gap))), undefined, grp(G.PLAYER, G.STATIC | G.GLASS)); P.pos = add(P.pos, A(kcc.computedMovement())); }
+      n.over = gap < need - 0.03 && Math.abs(P.pos[1] - n.pos[1]) < 1.2;
+      if (n.over && !n.sits) { const a = gap > 0.01 ? [(n.pos[0] - P.pos[0]) / gap, 0, (n.pos[2] - P.pos[2]) / gap] : [Math.sin(n.yaw), 0, Math.cos(n.yaw)], to = mad(n.pos, a, Math.min(0.05, need - gap)); if (nav.clear(n.pos, mad(to, a, 0.1), n.radius)) n.pos = to; }
     }
     if (P.pos[1] < (W.floor ?? -12)) { P.teleport(P.safe ?? P.start.pos); emit('rescue', { id: 'player', tag: 'player', by: 'world', pos: [...P.pos] }); }
     else if (P.grounded && W.t - (P.safeAt ?? -9) > 1) { P.safe = [...P.pos]; P.safeAt = W.t; }
@@ -291,18 +305,42 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   const skip = (o) => o.state !== 'free' || (!o.grab && !o.use);
   function sees(from, to, target) {      // ничто неподвижное и крупное не загораживает
     const v = sub(to, from), d = len(v); if (d < 0.05) return true;
-    const h = R.castRay(new Ray(V(from), V(mul(v, 1 / d))), d, true, undefined, GR.solid, P.col, P.body, (c) => { const o = byCol.get(c.handle); return !(o?.prop && (o.prop === target || o.prop.state !== 'free' || (!o.prop.fixed && o.prop.size < 0.35))); });
-    return !h || h.timeOfImpact > d - 0.05;
+    const skipped = [], c0 = target?.model ? center(target) : null;
+    for (let i = 0; i < 4; i++) {
+      const h = R.castRay(new Ray(V(from), V(mul(v, 1 / d))), d, true, undefined, GR.solid, P.col, P.body, (c) => { const o = byCol.get(c.handle); return !skipped.includes(c.handle) && !(o?.prop && (o.prop === target || o.prop.state !== 'free' || (!o.prop.fixed && o.prop.size < 0.35))); });
+      if (!h || h.timeOfImpact > d - 0.05) return true; if (!c0 || dist(mad(from, v, h.timeOfImpact / d), c0) > 0.8 || !h.collider.containsPoint(V(c0))) return false;
+      skipped.push(h.collider.handle);      // вещь внутри самой коробки — звезда на ёлке, пульт в диване: коробка грубая, вещь видна. Глубже 0,8 м — это уже другая сторона
+    }
+    return false;
   }
   W.sees = sees;
   /** Луч между точками: { clear, by, pos }. by — что закрыло: { kind, id, tag }. ignore — id, которые считать прозрачными; glass: true — сквозь стекло видно. */
-  W.ray = (a, b, { ignore = [], player = false, onlyStatic = false, glass = false } = {}) => {
-    const v = sub(b, a), d = len(v); if (d < 1e-4) return { clear: true, by: null, pos: [...b] };
-    const h = R.castRay(new Ray(V(a), V(mul(v, 1 / d))), d, true, undefined, onlyStatic ? GR.see : glass ? GR.see | (31 & ~G.STATIC) : grp(0xffff, 63), player ? undefined : P.col, undefined, (c) => { const o = byCol.get(c.handle), x = o?.prop ?? o?.npc ?? o?.static; return !(x && ignore.includes(x.id)); });
+  W.ray = (a, b, { ignore = [], player = false, onlyStatic = false, glass = false, normal = false } = {}) => {
+    const v = sub(b, a), d = len(v), skip = ignore instanceof Set ? (x) => ignore.has(x) || ignore.has(x.id) : (x) => ignore.includes(x.id); if (d < 1e-4) return { clear: true, by: null, pos: [...b] };
+    const h = R[normal ? 'castRayAndGetNormal' : 'castRay'](new Ray(V(a), V(mul(v, 1 / d))), d, true, undefined, onlyStatic ? GR.see : glass ? GR.see | (31 & ~G.STATIC) : grp(0xffff, 63), player ? undefined : P.col, undefined, (c) => { const o = byCol.get(c.handle), x = o?.prop ?? o?.npc ?? o?.static; return !(x && skip(x)); });
     if (!h || h.timeOfImpact > d - 0.01) return { clear: true, by: null, pos: [...b] };
     const o = byCol.get(h.collider.handle), x = o?.prop ?? o?.npc ?? o?.static ?? o?.player;
-    return { clear: false, by: x ? { kind: x.kind, id: x.id, tag: x.tag } : null, pos: mad(a, mul(v, 1 / d), h.timeOfImpact) };
+    return { clear: false, by: x ? { kind: x.kind, id: x.id, tag: x.tag } : null, pos: mad(a, mul(v, 1 / d), h.timeOfImpact), ...(normal && { n: A(h.normal) }) };
   };
+  /** Что под ногами в точке p: метка surface у зоны (меньшая главнее) или у оболочки под ней. → { id: 'snow', y, n: нормаль, place } или null. */
+  W.surfaceAt = (p, up = 0.35, down = 0.5) => {
+    const h = R.castRayAndGetNormal(new Ray(V([p[0], p[1] + up, p[2]]), V([0, -1, 0])), up + down, true, undefined, GR.see); if (!h) return null; const s = byCol.get(h.collider.handle)?.static, y = p[1] + up - h.timeOfImpact, q = [p[0], y + 0.02, p[2]]; let id = s?.surface ?? null, v = Infinity;
+    for (const z of W.zones) if (z.surface !== undefined) { const w = z.size[0] * z.size[1] * z.size[2]; if (w < v && inside(z, q)) { v = w; id = z.surface; } } return id ? { id, y, n: A(h.normal), place: s?.place ?? null } : null;
+  };
+  /** Куда смотрят и светят: 'player', 'face' — глаза игрока, 'belly' — живот, 'hands' — что в руках, 'feet' — ноги, 'back' — за спину, id вещи (середина) или человека (голова), метка, [x, y, z]. */
+  W.gazeAt = (x, n) => {
+    if (x === null || x === undefined) return null; if (x === 'player' || x === 'face') return W.eye(); const f = [-Math.sin(P.yaw), 0, -Math.cos(P.yaw)];
+    if (x === 'belly') return P.bulk ? mad(mad(P.bulk.at, f, P.bulk.r[2] * 0.9), [0, 1, 0], P.bulk.r[1] * 0.25) : add(mad(P.pos, f, P.radius), [0, P.eye * 0.62, 0]);
+    if (x === 'hands') return P.held?.model ? W.center(P.held) : add(mad(P.pos, f, 0.4), [0, P.eye - 0.4, 0]); if (x === 'feet') return [P.pos[0], P.pos[1] + 0.1, P.pos[2]]; if (x === 'back') return n ? [n.pos[0] - Math.sin(n.yaw) * 4, n.pos[1] + n.height * 0.8, n.pos[2] - Math.cos(n.yaw) * 4] : null;
+    if (typeof x === 'string') { const q = W.prop(x), m = q ? null : W.npc(x); if (q) return W.center(q); if (m) return W.headOf(m); } return spotOf(x, n);
+  };
+  /** Луч против самого игрока: { dist, pos, n, what: 'face' | 'belly' | 'body' } или null. Живот — эллипсоид P.bulk, его ставит картинка. */
+  P.touch = (o, d, far = 14) => { if (P.hidden) return null;
+    let best = null; const b = P.bulk; if (b) { const c = Math.cos(-P.yaw), s = Math.sin(-P.yaw), loc = (v) => [(v[0] * c + v[2] * s) / b.r[0], v[1] / b.r[1], (-v[0] * s + v[2] * c) / b.r[2]], u = loc(sub(o, b.at)), w = loc(d), A2 = dot(w, w), B2 = dot(u, w), C2 = dot(u, u) - 1, D = B2 * B2 - A2 * C2, t = D > 0 ? (-B2 - Math.sqrt(D)) / A2 : -1; if (t > 0) { const q = mad(u, w, t), m = [q[0] / b.r[0], q[1] / b.r[1], q[2] / b.r[2]]; best = { dist: t, pos: mad(o, d, t), n: norm([m[0] * c - m[2] * s, m[1], m[0] * s + m[2] * c]), what: 'belly' }; } }
+    const h = R.castRayAndGetNormal(new Ray(V(o), V(d)), far, true, undefined, undefined, undefined, undefined, (c) => c.handle === P.col.handle); if (h && (!best || h.timeOfImpact < best.dist)) { const pos = mad(o, d, h.timeOfImpact), y = pos[1] - P.pos[1]; best = { dist: h.timeOfImpact, pos, n: A(h.normal), what: y > P.eye - 0.18 ? 'face' : y > P.eye * 0.45 && y < P.eye * 0.78 ? 'belly' : 'body' }; } return best;
+  };
+  /** Точка с радиусом против неподвижного мира: { pos — куда вытолкнуть, n — нормаль } или null. Для кукол при падении. */
+  W.push = (p, r) => { const h = R.projectPoint(V(p), false, undefined, GR.solid, undefined, undefined, (c) => { const o = byCol.get(c.handle); return !!o?.static || !!o?.prop?.fixed; }); if (!h) return null; const q = A(h.point), d = dist(p, q) || 1e-5; if (h.isInside) { const n = mul(sub(q, p), 1 / d); return { pos: mad(q, n, r), n }; } if (d >= r) return null; const n = mul(sub(p, q), 1 / d); return { pos: mad(q, n, r), n }; };
   /** Кадр для снимка и видоискателя. from: 'player' | id персонажа | [x, y, z]; at — куда смотреть (точка, id) или yaw и pitch в градусах. */
   W.lens = ({ from = 'player', at, yaw, pitch, fov = 55, aspect = 1, crop } = {}) => {
     const n = typeof from === 'string' && from !== 'player' ? W.npc(from) : null, pos = from === 'player' ? W.eye() : n ? mad(headOf(n), [Math.sin(n.yaw), 0, Math.cos(n.yaw)], n.radius + 0.1) : from;
@@ -319,7 +357,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   /** Насколько грань предмета (локальная нормаль, например из land.face) повёрнута к точке: 1 — прямо на неё, −1 — от неё. */
   W.facing = (p, face, point) => dot(norm(qRot(p.q, face)), norm(sub(point, center(p))));
   /** Лучший предмет у луча. cone — прощаемый промах в градусах, far — на сколько метров дальше руки ещё смотреть. */
-  W.pick = (o, d, { cone = FEEL.CONE, near = FEEL.CONE_NEAR, far = 0, ok = (x) => !skip(x), stick = null } = {}) => {
+  W.pick = (o, d, { cone = FEEL.CONE, near = FEEL.CONE_NEAR, far = 0, ok = (x) => !skip(x), stick = null, small = cone > 8 ? FEEL.SMALL_AIM : FEEL.SMALL } = {}) => {
     const list = [];
     for (const x of W.props) {
       if (!ok(x)) continue;
@@ -329,11 +367,14 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
       if (off > lim) continue;
       // прямое попадание важнее соседа; среди прямых — ближний; мелкому и уже выбранному небольшая фора
       const mid = Math.acos(clamp(dot(norm(sub(b.c, o)), d), -1, 1)) / DEG;
-      list.push({ x, p: r.p, D, off, score: off + mid * 0.12 + D * 0.8 + Math.min(3, x.size * 2) - (x === stick ? FEEL.STICKY : 0) });
+      list.push({ x, p: r.p, D, off, mid, near: off + mid * 0.25 - (x === stick ? 1.5 : 0), score: off + mid * 0.12 + D * 0.8 + Math.min(3, x.size * 2) - (x === stick ? FEEL.STICKY : 0) });
     }
     list.sort((a, b) => a.score - b.score);
-    for (const e of list.slice(0, 6)) if (sees(o, e.p, e.x) || sees(o, center(e.x), e.x)) return { target: e.x, pos: e.p, dist: e.D, off: e.off };
-    return null;
+    const seen = (e) => e.seen ??= sees(o, e.p, e.x) || sees(o, center(e.x), e.x) || [[0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]].some(([a, b]) => { const h = e.x.model.box.h, c = center(e.x), l = Math.hypot(d[0], d[2]) || 1, s = Math.max(h[0], h[2]) * a; return sees(o, [c[0] - d[2] / l * s, c[1] + h[1] * b, c[2] + d[0] / l * s], e.x); });
+    let best = list.slice(0, 6).find(seen); if (!best) return null;
+    // мелочь важнее крупного: палец попал на камин рядом с чулком — берём чулок. По средней вещи, в которую попали серединой, бить не даём: звезда не уступает шару под ней. Повторяем, пока рядом есть что-то помельче: стол → тарелка → печенье
+    if (small) for (let i = 0; i < 4 && best.x.size > 0.2; i++) { const b = best, big = b.x.size > 0.7, e = list.filter((q) => q.x.size < Math.min(0.5, b.x.size * 0.62) && q.D < b.D + 0.7 && q.off <= (big ? small : small * 0.55) + (q.x === stick ? 1.5 : 0) && (big || q.mid < b.mid + 0.5)).sort((a, b) => a.near - b.near).slice(0, 5).find(seen); if (!e) break; best = e; }
+    return { target: best.x, pos: best.p, dist: best.D, off: best.off };
   };
   function aimNpc(o, d) {      // лучом берут и людей: ближайший под прицелом
     let best = null; if (P.float && !P.held) for (const n of W.npcs) if (n.state === 'up' && n.spec.grab !== false) { const r = rayBox(o, d, { c: add(n.pos, [0, n.height / 2, 0]), h: [n.radius, n.height / 2, n.radius], q: Q0 }), D = dist(o, r.p); if (D < P.reach + 1 && (r.hit || Math.atan2(r.off, r.t) < 5 * DEG) && (!best || D < best.dist) && sees(o, r.p, null)) best = { target: n, pos: r.p, dist: D }; }
@@ -342,11 +383,12 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   W.pickNpc = aimNpc;
   function aim() {
     const a = W.pick(W.eye(), W.dir(), { stick: P.aim, ok: (x) => !skip(x) && (!P.held || x.use || x.grab) }) ?? aimNpc(W.eye(), W.dir());
+    if (P.hide) { P.aim = P.aimPos = null; P.aimDist = 0; return; }
     P.aim = a?.target ?? null; P.aimPos = a?.pos ?? null; P.aimDist = a?.dist ?? 0;
   }
   /** Куда смотрит точка в центре: первая поверхность, предмет или персонаж. */
   W.look = (max = 14, d = W.dir(), o = W.eye()) => {
-    const h = R.castRayAndGetNormal(new Ray(V(o), V(d)), max, true, undefined, GR.all, P.col, P.body);
+    const h = R.castRayAndGetNormal(new Ray(V(o), V(d)), max, true, undefined, GR.all, P.col, P.body, (c) => { const o = byCol.get(c.handle); return !P.held || (o?.prop ?? o?.npc) !== P.held; });      // парящее перед нами взгляд не закрывает
     return h ? { pos: mad(o, d, h.timeOfImpact), n: A(h.normal), dist: h.timeOfImpact, hit: byCol.get(h.collider.handle) } : { pos: mad(o, d, max), n: null, dist: max, hit: null };
   };
   const toss = (p) => { p.toss = ++auto; p.bounce = 0; p.fresh = true; };      // новый полёт: отскоки считаются заново
@@ -361,7 +403,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     if (P.held) W.drop({ soft: true });
     p.by = 'player'; p.byAt = W.t; p.placed = null; P.held = p; p.v = [0, 0, 0];
     if (p.grab === 'drag' || P.float) {
-      p.state = 'float'; p.body.wakeUp();
+      p.state = 'float'; unpin(p); p.body.wakeUp();
       p.arm = p.grab === 'drag' ? clamp(flat(center(p), P.pos), rad + p.size * 0.4 + 0.15, 1.9) : clamp(0.75 + p.size * 0.75, 0.9, 2.6);
       if (P.float) { p.body.setGravityScale(0, true); ghost(p); p.ghostUntil = Infinity; }
     } else { p.state = 'held'; enable(p, false); }
@@ -417,6 +459,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   /** Использовать рычаг, дверь, кнопку, краник. on — для hold: нажато или отпущено. */
   W.use = (p, on, by = 'player') => {
     if (!p?.use || p.state === 'broken' || (p.use.off && p.use.off())) return false;
+    if (p.spec.needs && !W.placeOn(p.spec.needs)) { emit('locked', { ...about(p, by), needs: p.spec.needs }); return false; }      // за дверью места ещё нет
     const u = p.use; p.by = by; p.byAt = W.t;
     if (u.hold) { if (p.on === !!on) return false; p.on = !!on; if (by === 'player') P.using = p.on ? p : null; } else if (u.toggle) p.on = on ?? !p.on; else { p.on = true; p.back = W.t + (u.sec ?? 0.16) + 0.05; }
     emit('use', { ...about(p, by), on: u.press || (!u.toggle && !u.hold) ? true : p.on });
@@ -449,7 +492,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     const e = W.eye(), d = W.dir(), reach = FEEL.PUNCH_REACH + (tool ? Math.min(0.6, tool.size * 0.5) : 0) + Math.max(0, P.reach - 2.2) * 0.6, force = FEEL.PUNCH * (tool ? 1 + Math.min(1, tool.mass * 0.5) : 1) * (pl.punch ?? 1);
     const a = W.pick(e, d, { cone: 16, near: 28, ok: (x) => x.state === 'free' }), cand = [];
     if (a && a.dist < reach) cand.push({ d: a.dist + a.off * 0.02, prop: a.target, pos: a.pos });
-    for (const n of W.npcs) if (n.state !== 'gone') {
+    for (const n of W.npcs) if (n.state !== 'gone' && n.state !== 'sack') {
       const r = rayBox(e, d, { c: add(n.pos, [0, (n.state === 'up' ? n.height : 0.4) / 2, 0]), h: [n.radius * 1.1, (n.state === 'up' ? n.height : 0.5) / 2, n.radius * 1.1], q: Q0 }), D = dist(e, r.p);
       if (D < reach && (r.hit || Math.atan2(r.off, r.t) < 18 * DEG) && sees(e, r.p, null)) cand.push({ d: D, npc: n, pos: r.p });
     }
@@ -467,7 +510,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     if (!p.fixed) {
       toss(p);
       const dv = force / Math.sqrt(0.25 + p.mass), v = [d[0] * dv, Math.max(d[1], 0) * dv + Math.min(2.2, dv * 0.35), d[2] * dv];
-      p.body.wakeUp(); p.body.applyImpulseAtPoint(V(mul(v, p.mass)), V(mix(center(p), at, 0.35)), true); p.v = v;
+      unpin(p); p.body.wakeUp(); p.body.applyImpulseAtPoint(V(mul(v, p.mass)), V(mix(center(p), at, 0.35)), true); p.v = v;
     }
     if (p.brk && !p.brk.tough) { p.hp--; if (p.hp <= 0) W.breakProp(p, by); }
   }
@@ -476,6 +519,8 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   /** Главная кнопка: одна на всё — использовать, взять, надеть, положить. Возвращает, что произошло. */
   W.main = () => {
     aim(); const a = P.aim, h = P.held;
+    { const r = W.hides?.main(); if (r) return r; } if (P.hide) return null;
+    if (W.sack?.isOpen) { const x = h ?? W.sack.aimed(); if (x) return W.sack.put(x) && 'sack'; }      // открытый мешок глотает всё, что под прицелом
     if (a?.use && (!h || a !== h)) return W.use(a, true) && 'use';
     if (h) { if (h.wear && h.state === 'held') return W.wear(h) && 'wear'; return W.drop() && 'drop'; }
     if (a?.kind === 'npc') return W.grab(a) && 'grab';
@@ -483,24 +528,35 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     return null;
   };
   /** Что сделает главная кнопка прямо сейчас: значок на ней меняется. */
-  W.mainWill = () => { const a = P.aim, h = P.held; return a?.use ? 'use' : h ? (h.wear && h.state === 'held' ? 'wear' : 'drop') : a?.grab || a?.kind === 'npc' ? 'grab' : null; };
-  /** Тап по картинке: d — направление через палец. Берёт или использует то, во что попали; далёкое — подходим и берём. */
+  W.mainWill = () => { const a = P.aim, h = P.held; return W.hides?.will() ?? (P.hide ? null : W.sack?.isOpen && (h || W.sack.aimed()) ? 'sack' : a?.use ? 'use' : h ? (h.wear && h.state === 'held' ? 'wear' : 'drop') : a?.grab || a?.kind === 'npc' ? 'grab' : null); };
+  /** Тап по картинке: d — направление через палец. Берёт или использует то, во что попали. До далёкого рука тянется и не достаёт: событие far; ногами ходит только игрок. */
   W.tap = (d) => {
+    if (P.hide) return null; if (W.hides?.near && W.hides.lights(W.hides.near)) { const v = sub(add(W.hides.near.at, [0, P.eye * 0.6, 0]), W.eye()), l = len(v); if (l < 0.7 || dot(v, d) / l > 0.86) return W.hides.main(); }      // светится — тап по нему прячет
     const near = W.pick(W.eye(), d, { cone: FEEL.TAP_CONE, near: 11 }), a = near ?? W.pick(W.eye(), d, { cone: FEEL.TAP_CONE * 0.8, near: 8, far: FEEL.LUNGE });
     if (!a) { const n = aimNpc(W.eye(), d); return n && W.grab(n.target) ? 'grab' : null; }
     const act = (o) => o.kind === 'npc' ? W.grab(o) && 'grab' : o.use ? W.use(o, true) && (o.use.hold && W.after(0.25, () => W.use(o, false)), 'use') : W.grab(o) && 'grab';
     if (near) return act(a.target);
-    P.walk = { target: a.target, until: W.t + FEEL.LUNGE_SEC, act, dir: [0, 0, 0] };
-    return 'walk';
+    emit('far', { ...about(a.target, 'player'), dist: Math.round(a.dist * 100) / 100 }); return 'far';
   };
 
   // ---------- персонажи: тело, ходьба, глаза и уши. Лицо и позы — в npc.js ----------
-  const nav = createNav({ R, RAPIER, group: GR.wall });
+  const nav = createNav({ R, RAPIER, group: GR.wall }), AIR = 0.2;
+  // личное пространство игрока: столько воздуха персонаж оставляет сам. space: 0 — вплотную, false — не замечает
+  const airOf = W.airOf = (n) => n.space === false ? 0 : rad + n.radius + n.space;
+  const apart = (n) => !!R.castRay(new Ray(V(add(n.pos, [0, 0.6, 0])), V(sub(P.pos, n.pos))), 1, true, undefined, GR.see);      // между нами стена
+  /** Куда шагнуть, чтобы обойти игрока: по касательной к его кругу. null — не обойти. */
+  function around(n, w, L) {
+    const dir = [(w[0] - n.pos[0]) / L, 0, (w[2] - n.pos[2]) / L], R0 = airOf(n), u = sub(P.pos, n.pos), d = Math.hypot(u[0], u[2]) || 1e-3; if (!R0 || n.pass || d > R0 + 3 || Math.abs(u[1]) > 1.2) return dir;
+    const fw = u[0] * dir[0] + u[2] * dir[2], off = u[0] * dir[2] - u[2] * dir[0]; if (fw <= 0 || Math.abs(off) >= R0 - 0.01 || L < fw - Math.sqrt(R0 * R0 - off * off) + 0.02 || apart(n)) return dir;
+    if (W.t - (n.sideAt ?? -9) > 0.7) n.side = off > 0 ? -1 : 1; const a0 = Math.atan2(u[0], u[2]), a = d > R0 ? Math.asin(R0 / d) + 0.03 : Math.PI / 2 + clamp((R0 - d) / 0.25) * 0.6;
+    for (const s of [n.side, -n.side]) { const t = [Math.sin(a0 + s * a), 0, Math.cos(a0 + s * a)]; if (nav.clear(n.pos, mad(n.pos, t, Math.min(0.5, d)), n.radius)) { n.side = s; n.sideAt = W.t; return t; } }
+    return null;
+  }
   W.npc = (id) => W.npcs.find((n) => n.id === id);
   W.addNpc = (o) => {
     const h = o.height ?? 1.7, r = o.radius ?? 0.26, at = [...(o.at ?? [0, 0, 0])];
     const n = {
-      kind: 'npc', spec: o, id: o.id ?? uid('npc', W.npcs), tag: o.tag ?? 'npc', height: h, radius: r, speed: o.speed ?? 1.25, tough: o.tough ?? 6, points: o.points ?? {}, watch: o.watch ?? ['player'], sight: o.sight ?? 12, fov: o.fov ?? 120, auto: o.auto ?? true, yields: o.yields ?? true, turnSpeed: o.turnSpeed ?? 5,
+      kind: 'npc', spec: o, id: o.id ?? uid('npc', W.npcs), tag: o.tag ?? 'npc', height: h, radius: r, speed: o.speed ?? 1.25, tough: o.tough ?? 6, points: o.points ?? {}, watch: o.watch ?? ['player'], sight: o.sight ?? 12, fov: o.fov ?? 120, auto: o.auto ?? true, yields: o.yields ?? true, space: o.space ?? AIR, riseSec: o.riseSec ?? (o.model ? 1.5 : 0.9), turnSpeed: o.turnSpeed ?? 5,
       pos: at, prev: [...at], yaw: (o.yaw ?? 0) * DEG, prevYaw: (o.yaw ?? 0) * DEG, headYaw: 0, vel: 0, gait: 0, state: 'up', since: 0, goal: null, path: null, look: null, held: null, seen: new Set(), zones: new Set(), hitAt: -9, sits: false, home: { pos: [...at], yaw: (o.yaw ?? 0) * DEG },
     };
     n.body = R.createRigidBody(BD.kinematicPositionBased().setTranslation(at[0], at[1] + h / 2, at[2]));
@@ -508,7 +564,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     byCol.set(n.col.handle, { npc: n }); W.npcs.push(n);
     return n;
   };
-  const spotOf = (x, n) => x === 'player' ? P.pos : Array.isArray(x) ? x : x?.pos ?? n?.points[x] ?? W.prop(x)?.pos ?? W.npc(x)?.pos ?? W.zones.find((z) => z.id === x)?.pos ?? null;
+  const spotOf = (x, n) => x === 'player' ? P.pos : Array.isArray(x) ? x : x?.pos ?? n?.points[x] ?? W.prop(x)?.pos ?? W.npc(x)?.pos ?? W.zones.find((z) => z.id === x)?.pos ?? W.spots.get(x)?.pos ?? null;
   W.spotOf = spotOf;
   /** Идти к точке по имени, координатам, предмету, персонажу или 'player' (тогда преследует). */
   W.goTo = (n, to, { speed, near, run } = {}) => {
@@ -519,34 +575,58 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   };
   /** Идти следом, пока не остановят: держится в near метрах. */
   W.follow = (n, to = 'player', { near = 1.6, ...o } = {}) => { W.goTo(n, to, { near, ...o }); n.goal.keep = true; n.goal.live = true; };
-  W.stop = (n) => { n.goal = n.path = n.turnTo = n.away = null; };
+  /** Ломаная дорога до точки: по ней заранее смотрят и светят. */
+  W.wayTo = (n, to) => nav.path(n.pos, to, n.radius);
+  /** Неподвижный мир изменился (убрали заглушку, упала стена): дороги проложить заново. */
+  W.roads = () => { const f = () => { nav.forget(); for (const n of W.npcs) n.path = null; }; f(); W.after(W.dt * 2, f); };      // второй раз — когда мир увидит перемену: на следующем такте
+  /** На виду ли место с таким именем: ставит движок. */
+  W.placeOn = () => false;
+  /** Где встать, чтобы видеть место: ближайшая к near метрам точка пола с чистым взглядом на него, лучше сбоку — чтобы игроку было видно лицо, а не спину. Не нашлась — само место. */
+  W.standAt = (n, to, near = 1.1) => {
+    const up = to[1] - n.pos[1], own = up > -0.6 && up < 3.4; let best = null; for (const base of [...(own ? [n.pos[1]] : []), to[1] - 1.4, to[1] - 2.8, to[1]]) { for (const r of [near, near + 0.35, near - 0.35, near + 0.8, near + 1.4]) if (r > 0.25) for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2, q = [to[0] + Math.sin(a) * r, base, to[2] + Math.cos(a) * r]; if (!nav.clear(q, q, n.radius)) continue; const y = nav.floor(q); if (y === null || own && base === n.pos[1] && Math.abs(y - base) > 0.3) continue; q[1] = y; const e = add(q, [0, n.height * 0.85, 0]), h = W.ray(e, to, { onlyStatic: true }); if (!h.clear && dist(h.pos, to) > 0.45) continue; const D = flat(q, P.pos), back = D < 12 && D > 0.5 ? ((to[0] - q[0]) * (q[0] - P.pos[0]) + (to[2] - q[2]) * (q[2] - P.pos[2])) / (D * r) : 0, s = Math.abs(r - near) * 2 + flat(q, n.pos) * 0.15 + Math.abs(y - n.pos[1]) + back * 0.9; if (!best || s < best.s) best = { s, q }; } if (best) break; }
+    return best?.q ?? [...to];
+  };
+  W.stop = (n) => { n.goal = n.path = n.turnTo = n.away = null; n.wait = 0; };
+  /** Пол под идущим. Вверх — только на ступень (не выше 0,42 м) и туда, где можно выпрямиться: зашёл в толщу шкафа или под полку — идёт по прежнему полу, а не едет вверх. Пол, на котором его поставила игра, может быть выше: с места поднимется на 0,7 м. */
+  function footing(n) {
+    const y = nav.floor(n.pos), on = W.t - (n.footAt ?? -9) < W.dt * 1.5 && Math.abs(n.pos[1] - n.foot) < 0.6, base = on ? n.foot : n.pos[1]; n.footAt = W.t; n.foot = base; if (y === null) return null;
+    n.sunk = y - base > (on || n.sunk ? 0.42 : 0.68) || y - base > 0.12 && nav.low(n.pos, y); if (!n.sunk) n.foot = y; return n.foot;
+  }
   function stepNpc(n, dt) {
+    if (n.state === 'sack') { n.pos = [...P.pos]; n.prev = [...n.pos]; return; }      // едет в мешке
     n.prev = [...n.pos]; n.prevYaw = n.yaw; const was = n.pos;
+    if (n.state === 'sliding') { stepRide(n, dt); n.body.setNextKinematicTranslation(V(add(n.pos, [0, n.height / 2, 0]))); return; }
     if (n.state === 'lifted' || n.state === 'flying') { stepAir(n, dt); n.body.setNextKinematicTranslation(V(add(n.pos, [0, n.height / 2, 0]))); return; }
     if (n.state !== 'up') {
       if (n.slide > 0.05) { const v = mul(n.fallDir, n.slide * dt), h = R.castRay(new Ray(V(add(n.pos, [0, 0.3, 0])), V(n.fallDir)), n.radius + 0.7, true, undefined, GR.see); if (!h) n.pos = add(n.pos, v); n.slide *= 1 - ease(dt, 0.22); }
-      if (n.state === 'falling' && W.t - n.since > 0.62) { n.state = 'down'; n.since = W.t; noise(0.7, n.pos, n, n.by); }
+      if (n.state === 'falling' && W.t - n.since > (n.butt ? 0.3 : 0.62)) { n.state = 'down'; n.since = W.t; noise(0.7, n.pos, n, n.by); }
       else if (n.state === 'down' && W.t - n.since > n.lie) { n.state = 'rising'; n.since = W.t; }
-      else if (n.state === 'rising' && W.t - n.since > 0.9) { n.state = 'up'; n.since = W.t; n.col.setCollisionGroups(GR.npc); emit('npc.up', { id: n.id, npc: n.id, tag: n.tag, by: 'world', pos: [...n.pos] }); }
-    } else if (n.goal) {
-      const G0 = n.goal, p = spotOf(G0.to, n);
+      else if (n.state === 'rising' && W.t - n.since > n.riseSec) { n.state = 'up'; n.butt = false; n.since = W.t; n.col.setCollisionGroups(GR.npc); emit('npc.up', { id: n.id, npc: n.id, tag: n.tag, by: 'world', pos: [...n.pos] }); }
+    } else if (n.goal && !(W.t < n.stay)) {      // stay — тело ждёт: голова повернулась раньше
+      const G0 = n.goal, R0 = airOf(n); let p = spotOf(G0.to, n);
+      if (p && R0 && G0.to !== 'player') { const q = flat(p, P.pos); if (q < R0 && Math.abs(p[1] - P.pos[1]) < 1.2 && flat(n.pos, P.pos) < R0 + 2.5 && !apart(n)) { const a = q > 0.05 ? p : n.pos, k = R0 / (flat(a, P.pos) || 1); p = [P.pos[0] + (a[0] - P.pos[0]) * k, p[1], P.pos[2] + (a[2] - P.pos[2]) * k]; } }      // точка занята игроком — встанет рядом с ним
       if (!p) W.stop(n);
       else {
         if (!n.path || (G0.live && W.t > G0.plan)) { n.path = nav.path(n.pos, p, n.radius); G0.plan = W.t + 0.35; }
         while (n.path.length > 1 && flat(n.pos, n.path[0]) < 0.12) n.path.shift();
-        const w = n.path[0] ?? p, gap = flat(n.pos, p), v = [w[0] - n.pos[0], 0, w[2] - n.pos[2]], L = Math.hypot(v[0], v[2]);
-        if (G0.keep && gap <= G0.near + (G0.wait ? 0.5 : 0)) { G0.wait = true; n.vel = 0; n.yaw += angDiff(n.yaw, yawTo(n.pos, p)) * ease(dt, 0.15); }
-        else if (gap <= G0.near || (n.path.length <= 1 && L < 0.05)) {
+        const w = n.path.length > 1 ? n.path[0] : p, stop = G0.to === 'player' ? Math.max(G0.near, R0) : G0.near, gap = flat(n.pos, p) + (n.path.length > 1 && Math.abs(p[1] - n.pos[1]) > 1.2 ? 99 : 0), v = [w[0] - n.pos[0], 0, w[2] - n.pos[2]], L = Math.hypot(v[0], v[2]);
+        // под целью, но этажом ниже, — ещё не пришёл
+        if (G0.keep && gap <= stop + (G0.wait ? 0.5 : 0)) { G0.wait = true; n.vel = 0; n.yaw += angDiff(n.yaw, yawTo(n.pos, p)) * ease(dt, 0.15); }
+        else if (gap <= stop || (n.path.length <= 1 && L < 0.05)) {
           const to = G0.to; W.stop(n); n.vel = 0; if (G0.quiet) n.turnTo = G0.yaw;
           else emit('npc.arrive', { id: n.id, npc: n.id, tag: n.tag, by: n.id, pos: [...n.pos], point: typeof to === 'string' ? to : to?.id ?? [...p] });
         } else {
-          G0.wait = false; const want = Math.atan2(v[0], v[2]), off = Math.abs(angDiff(n.yaw, want)); n.vel = lerp(n.vel, G0.speed * (off > 1.2 ? 0.15 : 1), ease(dt, 0.12));
+          const step = around(n, w, L); G0.wait = false;
+          if (!step) { n.vel = 0; n.yaw += angDiff(n.yaw, yawTo(n.pos, P.pos)) * ease(dt, 0.15); n.wait = (n.wait ?? 0) + dt; if (n.wait > 0.5 && !n.told) { n.told = true; emit('npc.block', { id: n.id, npc: n.id, tag: n.tag, by: 'player', pos: [...n.pos] }); } if (n.wait > 8 && n.yields) n.pass = true; }      // прохода нет: стоит и ждёт, пока игрок отойдёт
+          else {
+          n.wait = 0; n.told = false; const want = Math.atan2(step[0], step[2]), off = Math.abs(angDiff(n.yaw, want)); n.vel = lerp(n.vel, G0.speed * (off > 1.2 ? 0.15 : 1), ease(dt, 0.12));
           n.yaw += angDiff(n.yaw, want) * ease(dt, 1 / (n.turnSpeed * 1.8));
-          let go = mul([v[0] / L, 0, v[2] / L], Math.min(L, n.vel * dt));
+          let go = mul(step, Math.min(L, n.vel * dt));
           for (const m of W.npcs) if (m !== n && m.state === 'up') { const s = flat(n.pos, m.pos), need = n.radius + m.radius + 0.05; if (s < need && s > 0.01) go = add(go, mul([n.pos[0] - m.pos[0], 0, n.pos[2] - m.pos[2]], (need - s) / s * 0.2)); }
-          n.pos = add(n.pos, go);
-          const y = nav.floor(n.pos); if (y !== null) n.pos[1] = lerp(n.pos[1], y, ease(dt, 0.06));
-          for (const s of W.props) if (s.spec.slip && s.state === 'free' && flat(s.pos, n.pos) < n.radius + 0.12 && Math.abs(s.pos[1] - n.pos[1]) < 0.3) { knock(s, [Math.sin(n.yaw), 0.4, Math.cos(n.yaw)], 3, s.by, center(s)); hitNpc(n, { with: s.tag, id: s.id, tag: s.tag, by: s.by ?? 'world', speed: 9, force: 99, dir: [-Math.sin(n.yaw), 0, -Math.cos(n.yaw)], pos: [...n.pos], slip: true }); break; }
+          { const d0 = flat(n.pos, P.pos); n.pos = add(n.pos, go); const d1 = flat(n.pos, P.pos), m = Math.min(d0, R0); if (d1 < m && d1 > 0.01 && Math.abs(n.pos[1] - P.pos[1]) < 1.2 && !n.pass && !apart(n)) { const k = m / d1; n.pos = [P.pos[0] + (n.pos[0] - P.pos[0]) * k, n.pos[1], P.pos[2] + (n.pos[2] - P.pos[2]) * k]; } }
+          const y = footing(n); if (y !== null) n.pos[1] = lerp(n.pos[1], y, ease(dt, 0.06));
+          for (const s of W.props) if (s.spec.slip && n.spec.slips !== false && s.state === 'free' && !(n.slid === s && W.t - n.slidAt < 8) && flat(s.pos, n.pos) < n.radius + 0.12 && Math.abs(s.pos[1] - n.pos[1]) < 0.3) { const ride = n.auto || n.spec.slips; if (!ride) knock(s, [Math.sin(n.yaw), 0.4, Math.cos(n.yaw)], 3, s.by, center(s)); hitNpc(n, { with: s.tag, id: s.id, tag: s.tag, by: s.by ?? 'world', speed: 9, force: 99, dir: [-Math.sin(n.yaw), 0, -Math.cos(n.yaw)], pos: [...n.pos], slip: true }); if (ride) W.slip(n, { by: s.by ?? 'world', prop: s }); break; }
+          }
         }
       }
     } else {
@@ -554,18 +634,18 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
       if (n.away && W.t - n.pushed > 1.5 && flat(P.pos, n.away.pos) > rad + n.radius + 0.5) { const a = n.away; W.goTo(n, a.pos); n.goal.quiet = true; n.goal.yaw = a.yaw; }      // отошли — вернулся на место
       const t = n.look && (n.look === 'player' ? P.pos : spotOf(n.look, n));
       if (n.turnTo !== null && n.turnTo !== undefined) { const d = angDiff(n.yaw, n.turnTo); n.yaw += Math.sign(d) * Math.min(Math.abs(d), n.turnSpeed * dt * 1.4); if (Math.abs(d) < 0.01) n.turnTo = null; }
-      else if (t && !n.sits) { const d = angDiff(n.yaw, yawTo(n.pos, t)); if (Math.abs(d) > (n.turning ? 0.12 : 0.9)) { n.turning = true; n.yaw += d * ease(dt, 1 / n.turnSpeed); } else n.turning = false; }
+      else if (t && !n.sits && !(W.t < n.stay)) { const d = angDiff(n.yaw, yawTo(n.pos, t)); if (Math.abs(d) > (n.turning ? 0.12 : 0.9)) { n.turning = true; n.yaw += d * ease(dt, 1 / n.turnSpeed); } else n.turning = false; }
     }
     n.gait = (n.gait ?? 0) + flat(was, n.pos);
     n.body.setNextKinematicTranslation(V([n.pos[0], n.pos[1] + (n.state === 'up' ? n.height / 2 : 0.3), n.pos[2]]));
     if (n.held) { n.held.pos = add(n.pos, [0, n.height * 0.5, 0]); }
   }
-  const headOf = (n) => n.state === 'up' ? add(n.pos, [0, n.height * (n.sits ? 0.62 : 0.87), 0]) : add(n.pos, [0, 0.25, 0]);
+  const headOf = (n) => n.state !== 'up' && n.butt ? add(n.pos, [0, n.height * 0.45, 0]) : n.state === 'up' || n.state === 'sliding' ? add(n.pos, [0, n.height * (n.sits ? 0.62 : 0.87), 0]) : add(n.pos, [0, 0.25, 0]);
   W.headOf = headOf;
   /** Что персонаж видит у цели: { seen, part: доля открытого тела 0–1, dist, angle }. */
   W.viewOf = (n, x) => {
     const e = headOf(n), T = x === 'player' ? P : typeof x === 'string' ? W.prop(x) ?? W.npc(x) : x, none = { seen: false, part: 0, dist: Infinity, angle: 180 };
-    if (!T || n.state !== 'up' || n.asleep || T.hidden || T.state === 'broken' || T.state === 'worn') return none;
+    if (!T || n.state !== 'up' || n.asleep || T.hidden || T.state === 'broken' || T.state === 'worn' || T.state === 'sack') return none;
     const h = T.kind === 'prop' ? 0 : T.kind === 'npc' ? T.height : P.height, c = T.kind === 'prop' ? (T === P.held && T.state === 'held' ? hand() : center(T)) : T.pos;
     const v = sub(add(c, [0, h * 0.6, 0]), e), D = len(v), a = Math.abs(angDiff(n.yaw + n.headYaw, Math.atan2(v[0], v[2]))) / DEG;
     if (D > n.sight || a > n.fov / 2) return { ...none, dist: D, angle: a };
@@ -590,11 +670,11 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   /** Где у персонажа ладони, когда он ловит: перед грудью. Голова выше почти на полметра, поэтому лицо и руки не путаются. */
   W.palmsOf = (n) => add(n.pos, [Math.sin(n.yaw) * (n.radius + 0.2), n.height * (n.sits ? 0.42 : 0.6), Math.cos(n.yaw) * (n.radius + 0.2)]);
   function catches(n) {
-    if (!n.catching || n.state !== 'up' || n.held) return;
+    n.coming = false; if (!n.catching || n.state !== 'up' || n.held) return;
     const c = W.palmsOf(n), r = n.catchR ?? 0.27;
     for (const p of W.props) {
       if (p.state !== 'free' || p.fixed || !p.fresh || p.by === n.id || (typeof n.catching === 'function' ? !n.catching(p) : typeof n.catching === 'string' && p.tag !== n.catching)) continue;
-      const a = center(p), d = mul(p.v, W.dt * 1.5), L = len(d) || 1, t = clamp(dot(sub(c, a), d) / (L * L)), at = mad(a, d, t); if (dist(at, c) > r + Math.min(0.12, p.size * 0.25)) continue;
+      const a = center(p); { const u = sub(c, a), D = len(u), v = len(p.v); if (D < 4 && v > 1.5 && dot(u, p.v) > 0.8 * D * v) n.coming = true; } const d = mul(p.v, W.dt * 1.5), L = len(d) || 1, t = clamp(dot(sub(c, a), d) / (L * L)), at = mad(a, d, t); if (dist(at, c) > r + Math.min(0.12, p.size * 0.25)) continue;
       emit('npc.hit', { id: p.id, npc: n.id, tag: p.tag, with: p.tag, by: p.by ?? 'world', pos: at, speed: Math.round(len(p.v) * 10) / 10, part: 'hands' });
       const by = p.by; W.npcHold(n, p); p.from = by; n.onCatch?.(p); break;
     }
@@ -605,7 +685,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     const part = e.slip ? 'legs' : e.pos[1] > n.pos[1] + n.height * (n.sits ? 0.45 : 0.7) ? 'head' : 'body';
     emit('npc.hit', { id: e.id, npc: n.id, tag: e.tag, with: e.with, by: e.by ?? 'world', pos: [...e.pos], speed: Math.round(e.speed * 10) / 10, part });
     n.onHit?.({ ...e, part });
-    if (n.auto && e.force >= n.tough) W.fall(n, mul(e.dir, clamp(e.force * 0.22, 0.8, 3)), e.by);
+    if (n.auto && !e.slip && e.force >= n.tough) W.fall(n, mul(e.dir, clamp(e.force * 0.22, 0.8, 3)), e.by);
   }
   /** Уронить: impulse — [x, y, z], куда и насколько сильно; lie — сколько секунд лежать. */
   W.fall = (n, impulse = [0, 0, 1], by = 'world', lie) => {
@@ -616,6 +696,17 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     emit('npc.fall', { id: n.id, npc: n.id, tag: n.tag, by: by ?? 'world', pos: [...n.pos] });
     n.onFall?.();
   };
+  /** Поскользнулся: едет, куда шёл, far метров (упрётся раньше — раньше), садится на пол, sit секунд сидит и встаёт. prop — на чём едет: вещь скользит под ногой, потом отлетает. */
+  W.slip = (n, { far = 2.6, speed = 3.2, sit = 1.2, dir, by = 'world', prop = null } = {}) => {
+    if (n.state !== 'up') return; const l = dir ? Math.hypot(dir[0], dir[2]) || 1 : 1; n.fallDir = dir ? [dir[0] / l, 0, dir[2] / l] : [Math.sin(n.yaw), 0, Math.cos(n.yaw)]; n.yaw = Math.atan2(n.fallDir[0], n.fallDir[2]); n.ride = { far, v: speed, sit, prop }; n.wasGoal = n.goal; W.stop(n); n.vel = 0; n.sits = false; n.by = by; n.state = 'sliding'; n.since = W.t; n.col.setCollisionGroups(GR.off);
+    emit('npc.slip', { id: n.id, npc: n.id, tag: n.tag, by, with: prop?.tag ?? null, pos: [...n.pos] }); n.onSlip?.();
+  };
+  function stepRide(n, dt) {
+    const r = n.ride, s = r.prop, step = r.v * dt, at = mad(n.pos, n.fallDir, step), y = nav.floor(at), R0 = Math.max(airOf(n), rad + n.radius), wall = [0.35, n.height * 0.6].some((h) => R.castRay(new Ray(V(add(n.pos, [0, h, 0])), V(n.fallDir)), n.radius + 0.12 + step, true, undefined, GR.see)), me = !P.hidden && flat(at, P.pos) < R0 && flat(at, P.pos) < flat(n.pos, P.pos) && Math.abs(P.pos[1] - n.pos[1]) < 1.2, bad = wall || me || y === null || Math.abs(y - n.pos[1]) > 0.3;
+    if (!bad) { n.pos = [at[0], lerp(n.pos[1], y, ease(dt, 0.06)), at[2]]; r.far -= step; r.v = Math.max(1.2, r.v * (1 - dt * 0.45)); if (s?.state === 'free') { W.move(s, [n.pos[0] + n.fallDir[0] * 0.16, n.pos[1] + 0.02, n.pos[2] + n.fallDir[2] * 0.16], s.q); s.prev.pos = mad(s.pos, n.fallDir, -step); } }
+    if (!bad && r.far > 0) return;
+    if (s?.state === 'free') { n.slid = s; n.slidAt = W.t; knock(s, [n.fallDir[2] * 0.6 + n.fallDir[0] * 0.3, 0.9, n.fallDir[2] * 0.3 - n.fallDir[0] * 0.6], 3, s.by, center(s)); } n.butt = true; n.slide = bad ? 0 : 0.9; n.lie = r.sit; n.state = 'falling'; n.since = W.t; n.ride = null; if (n.held) W.npcDrop(n, [0, 3, 0]); emit('npc.fall', { id: n.id, npc: n.id, tag: n.tag, by: n.by, slip: true, wall: !!wall, pos: [...n.pos] }); n.onFall?.();
+  }
   W.npcHold = (n, p) => { if (n.held) W.npcDrop(n); if (!p) return; if (P.held === p) P.held = null; if (p.state === 'float') p.body.setGravityScale(1, true); leaveAll(p); p.state = 'npc'; enable(p, false); n.held = p; p.by = n.id; p.byAt = W.t; emit('grab', about(p, n.id)); };
   W.npcDrop = (n, v = [0, 0, 0], kind = 'drop') => {
     const p = n.held; if (!p) return null; n.held = null; p.state = 'free'; enable(p, true);
@@ -625,6 +716,18 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   };
   /** Персонаж кидает то, что держит, в точку или в цель. */
   W.npcThrow = (n, to, speed = 9) => { if (!n.held) return null; const from = n.handPos ?? headOf(n), t = to === 'player' ? add(P.pos, [0, P.eye * 0.8, 0]) : spotOf(to, n), D = dist(from, t), T = clamp(D / speed, 0.15, 1.4), v = mul(sub(t, from), 1 / T); v[1] += 0.5 * g * T; return W.npcDrop(n, v, 'throw'); };
+
+  // ---------- мешок (kit/sack.js): вещь или персонаж уходит из мира и возвращается тем же ----------
+  W.stow = (o) => {
+    if (o.kind === 'npc') { W.stop(o); if (o.held) W.npcDrop(o); o.state = 'sack'; o.since = W.t; o.vel = 0; o.catching = false; o.coming = false; o.col.setCollisionGroups(GR.off); for (const z of [...o.zones]) W.zones.find((x) => x.id === z)?.in.delete(o.id); o.zones.clear(); return; }
+    if (P.held === o) P.held = null; if (o.state === 'float') { o.body.setGravityScale(1, true); o.phase = 0; } leaveAll(o); o.state = 'sack'; o.ghostUntil = 0; o.by = 'player'; o.byAt = W.t; enable(o, false);
+  };
+  /** at — середина вещи; v — с какой скоростью вылетает. Персонажу at не нужен: встанет на свободное место перед игроком, yaw — куда лицом. */
+  W.unstow = (o, at, v = [0, 0, 0]) => {
+    if (o.kind === 'npc') { let p = null; for (const [a, d] of [[0, 0.95], [0.6, 0.9], [-0.6, 0.9], [1.4, 0.8], [-1.4, 0.8], [3.1, 0.8]]) { const f = dirOf(P.yaw + a), q = mad(P.pos, f, d), y = nav.clear(P.pos, q, o.radius) ? nav.floor(q) : null; if (y !== null) { p = [q[0], y, q[2]]; break; } }
+      o.pos = p ?? [...P.pos]; o.prev = [...o.pos]; o.yaw = o.prevYaw = typeof v === 'number' ? v : P.yaw; o.state = 'up'; o.since = W.t; o.pass = !p; o.col.setCollisionGroups(GR.npc); return; }
+    o.state = 'free'; enable(o, true); const q = qAxis([0, 1, 0], P.yaw); W.move(o, sub(at, qRot(q, o.model.box.c)), q); ghost(o); toss(o); o.by = 'player'; o.byAt = W.t; o.v = v; o.body.setLinvel(V(v), true); if (v[0] || v[2]) { o.body.setAngvel(V([v[2] * 4, 1, -v[0] * 4]), true); o.body.enableCcd(true); o.thrown = W.t; }
+  };
 
   // персонаж в луче: висит, болтает ногами; отпустили — падает по-настоящему и смешно
   W.lift = (n) => {
@@ -643,7 +746,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
   }
   /** Кто в конусе: from, dir — откуда и куда, deg — полуугол, far — дальность. Стены закрывают, стекло — нет. what: 'npc' | 'prop' | метка | функция. */
   W.cone = ({ from = W.eye(), dir = W.dir(), deg = 25, far = 8, what = 'npc' } = {}) => {
-    const list = [...(what === 'prop' ? [] : W.npcs), ...(what === 'npc' ? [] : W.props.filter((p) => p.state === 'free' || p.state === 'float'))], out = [];
+    const list = [...(what === 'prop' ? [] : W.npcs.filter((n) => n.state !== 'sack')), ...(what === 'npc' ? [] : W.props.filter((p) => p.state === 'free' || p.state === 'float'))], out = [];
     for (const o of list) { if (what !== 'npc' && what !== 'prop' && (typeof what === 'function' ? !what(o) : o.tag !== what)) continue; const c = o.kind === 'npc' ? add(o.pos, [0, o.height * 0.6, 0]) : center(o), v = sub(c, from), d = len(v), a = Math.acos(clamp(dot(v, dir) / (d || 1), -1, 1)) / DEG, slack = Math.atan2(o.kind === 'npc' ? 0.3 : o.size * 0.4, d) / DEG; if (d > far || a > deg + slack) continue; if (W.ray(from, c, { ignore: [o.id], glass: true, onlyStatic: true }).clear) out.push({ target: o, id: o.id, tag: o.tag, dist: d, angle: a }); }
     return out.sort((a, b) => a.dist - b.dist);
   };
@@ -694,15 +797,15 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
       p.moved = false; if (p.state !== 'free' && p.state !== 'float') continue;
       if (p.use && p.fixed) { p.prev = { pos: p.pos, q: p.q }; const k = p.k; stepUse(p, dt); p.moved = k !== p.k; continue; }
       if (p.ghostUntil && W.t > p.ghostUntil) { p.ghostUntil = 0; p.col.setCollisionGroups(GR.prop); }
-      if (!p.body.isSleeping()) p.v = A(p.body.linvel());
+      if (!asleep(p)) p.v = A(p.body.linvel());
     }
-    R.step(eq);
+    R.step(eq); if (built) { built = false; nav.forget(); for (const n of W.npcs) n.path = null; }
     hits.length = 0; eq.drainCollisionEvents((a, b, on) => { if (on) hits.push([byCol.get(a), byCol.get(b), a, b]); });
     for (const [a, b, ca, cb] of hits) if (a && b) { if (a.prop) touch(a.prop, b, ca, cb); if (b.prop) touch(b.prop, a, cb, ca); }
     for (const p of W.props) {
       if (p.fixed || (p.state !== 'free' && p.state !== 'float')) continue;
       p.prev = { pos: p.pos, q: p.q };
-      if (p.body.isSleeping()) { if (p.zones.size) rest(p, dt, 0); if (p.by && !p.placed) fade(p); continue; }
+      if (asleep(p)) { if (p.zones.size) rest(p, dt, 0); if (p.by && !p.placed) fade(p); continue; }
       p.moved = true; p.pos = A(p.body.translation()); p.q = AQ(p.body.rotation());
       const v = len(A(p.body.linvel())); let c = center(p); if (v > 4 && p.state === 'free') c = guard(p, c);
       track(p, c); rest(p, dt, v); if (v < 0.1) fade(p);
@@ -710,8 +813,8 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
       if (p.thrown && v < 0.6) { p.thrown = 0; p.body.enableCcd(false); }
       if (c[1] < (W.floor ?? -12)) { W.move(p, add(p.home.pos, [0, 0.05, 0]), p.home.q); p.by = null; }      // провалилось за край мира — вернуть домой
     }
-    track(P, add(P.pos, [0, 0.1, 0])); for (const n of W.npcs) track(n, add(n.pos, [0, 0.1, 0]));
-    aim(); watchAll();
+    track(P, add(P.pos, [0, 0.1, 0])); for (const n of W.npcs) if (n.state !== 'sack') track(n, add(n.pos, [0, 0.1, 0]));
+    aim(); W.hides?.look(); watchAll();
   };
   // страховка поверх CCD: центр быстрого предмета за такт перескочил неподвижное — вернуть к поверхности
   function guard(p, c) {
@@ -737,6 +840,7 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
     if (p.state !== 'free' || p.fixed) return;
     const speed = len(sub(p.v, velOf(o))), first = p.fresh && !o.npc; if (speed < 0.45 && !first) return;
     const pos = center({ ...p, pos: A(p.body.translation()), q: AQ(p.body.rotation()) }), dies = !!p.brk && speed > p.brk.speed && !(o.static?.mat === 'soft' && speed < p.brk.speed * 2);
+    if (p.pinned) return; if (o.prop?.pinned) { unpin(o.prop); o.prop.body.setLinvel(V(mul(p.v, p.mass / (p.mass + o.prop.mass))), true); }
     if (o.prop && p.by && !o.prop.by) { o.prop.by = p.by; o.prop.byAt = W.t; }
     if (o.npc) { if (speed > 1.6 && p.by !== o.npc.id) hitNpc(o.npc, { with: p.tag, id: p.id, tag: p.tag, by: p.by ?? 'world', speed, force: speed * Math.sqrt(0.35 + p.mass) * (p.spec.punch ?? 1), dir: norm([p.v[0], 0, p.v[2]]), pos }); }
     else if (first || (W.t - p.landAt > 0.09 && speed > 0.7)) {
@@ -744,32 +848,47 @@ export function createWorld({ RAPIER, bus, player: pl = {}, pal = null }) {
       emit('land', { ...about(p), pos, speed: Math.round(speed * 10) / 10, zone: zoneOf(p) ?? W.zones.find((z) => inside(z, pos))?.id ?? null, mat: p.mat, on: o.static?.tag ?? o.prop?.tag ?? null, bounce: p.bounce++, toss: p.toss, face: faceOf(p, me, other), q: AQ(p.body.rotation()) });
       if (!dies) noise(clamp((speed - 0.8) / 9) * p.M.loud * Math.min(1.2, 0.55 + p.mass * 0.4), pos, p);
     }
-    if (dies) { p.hp--; if (p.hp <= 0) breaks.push(p); }
+    if (dies && !mute) { p.hp--; if (p.hp <= 0) breaks.push(p); }
   }
   const breaks = [], step0 = W.step;
   W.step = () => { step0(); for (const p of breaks.splice(0)) W.breakProp(p, p.by); };
 
+  /** Уложить спать: первое касание будит, поэтому несколько тактов усыплять на месте, пока все пары не сложатся. */
+  const hush = (list) => {
+    for (let i = 0, quiet = 0; i < 150 && quiet < 25; i++) { R.step(eq); eq.clear(); quiet++; for (const p of list) if (p.state === 'free' && !asleep(p)) { p.body.setLinvel(V([0, 0, 0]), false); p.body.setAngvel(V([0, 0, 0]), false); p.body.sleep(); quiet = 0; } }
+    for (const p of list) if (p.state === 'free') { p.pos = A(p.body.translation()); p.q = AQ(p.body.rotation()); p.prev = { pos: [...p.pos], q: [...p.q] }; p.v = [0, 0, 0]; p.calm = null; }
+  };
   /** Дать сцене улечься до начала игры: события выключены, итоговые места — «домашние». */
-  W.settle = (sec = 1.2) => {
-    mute = true; const on = P.enabled; P.enabled = false;
-    for (let i = 0; i < sec / W.dt; i++) W.step();
+  /* В месте из Blender вещи расставлены на глаз: коробки чуть входят друг в друга и в полки, картины висят ни на чём. Поэтому укладка бережная (W.gentle):
+     вещи расходятся медленно и не бьются, а что ушло дальше двух пальцев — возвращается на своё место и спит, пока не тронут. Их имена — в W.hung. */
+  W.settle = (sec = 1.2, soft = W.gentle) => {
+    mute = true; const on = P.enabled; P.enabled = false; const loose = soft ? W.props.filter((p) => !p.fixed) : [], from = new Map(loose.map((p) => [p, { c: center(p), pos: [...p.pos], q: [...p.q] }])); W.hung = [];
+    const calm = (p) => { if (asleep(p)) return; for (const [get, set, top] of [['linvel', 'setLinvel', 0.35], ['angvel', 'setAngvel', 1.2]]) { const v = A(p.body[get]()), l = len(v); if (l > top) p.body[set](V(mul(v, top / l)), false); } };
+    for (let i = 0; i < sec / W.dt; i++) { W.step(); loose.forEach(calm); }
+    const stray = () => loose.filter((p) => { const o = from.get(p); return p.state === 'free' && !p.pinned && (dist(center(p), o.c) > 0.045 || qRot(p.q, qRot(qInv(o.q), [0, 1, 0]))[1] < 0.9); });
+    for (let k = 0, out; soft && k < 5 && ((out = stray()).length || !k); k++) { for (const p of out) { const o = from.get(p); W.move(p, o.pos, o.q); pin(p); W.hung.push(p.id); } hush(loose); }
     for (const p of W.props) { p.home = { pos: [...p.pos], q: [...p.q] }; p.by = null; p.prev = { pos: [...p.pos], q: [...p.q] }; p.placed = [...p.zones][0] ?? null; }
     for (const n of W.npcs) n.seen = new Set();
     W.t = 0; timers.length = 0; P.enabled = on; P.landed = null; mute = false;
   };
-  /** Починить мир: предметы, рычаги и персонажи — как в начале. Игрок остаётся, где был. */
-  W.reset = ({ npcs = true } = {}) => {
-    W.useEnd(); mute = true; P.held = null; P.worn = {}; P.walk = null; timers.length = 0;
+  /** Место приехало посреди игры: его вещи стоят там, где поставлены, и оживают от касания. */
+  W.settleNew = (list) => { for (const p of list) { if (!p.fixed) { pin(p); (W.hung ??= []).push(p.id); } p.home = { pos: [...p.pos], q: [...p.q] }; p.prev = { pos: [...p.pos], q: [...p.q] }; const m = mute; mute = true; if (!p.fixed) track(p, center(p)); p.placed = [...p.zones][0] ?? null; mute = m; } };
+  /** Починить мир: предметы, рычаги и персонажи — как в начале. Игрок остаётся, где был. sack: true — то, что в мешке, там и остаётся. */
+  W.reset = ({ npcs = true, sack: keep = false } = {}) => {
+    W.useEnd(); if (npcs) W.patrol?.clear(); mute = true; P.held = null; P.worn = {}; timers.length = 0;
     for (const p of W.props.filter((x) => x.shard)) { W.removeProp(p); W.onGone?.(p); }
+    if (!keep) W.sack?.clear();
     for (const p of W.props) {
+      if (p.state === 'sack' && keep) continue;
       if (p.state === 'float') p.body.setGravityScale(1, true);
       p.state = 'free'; p.hp = p.brk?.hits ?? 0; p.by = null; p.thrown = 0; p.placed = null; p.on = !!p.use?.on; p.back = 0; p.k = p.on ? 1 : 0; p.body.enableCcd(false); p.col.setCollisionGroups(GR.prop); p.ghostUntil = 0; p.zones.clear();
-      enable(p, true); if (p.fixed) { const h = p.on ? p.home : p.base; place(p, h.pos, h.q); p.prev = { pos: [...p.pos], q: [...p.q] }; } else { W.move(p, p.home.pos, p.home.q); p.body.sleep(); }
+      enable(p, true); if (p.fixed) { const h = p.on ? p.home : p.base; place(p, h.pos, h.q); p.prev = { pos: [...p.pos], q: [...p.q] }; } else { W.move(p, p.home.pos, p.home.q); if (W.hung?.includes(p.id)) pin(p); else p.body.sleep(); }
     }
+    if (W.gentle) hush(W.props.filter((p) => !p.fixed));
     for (const z of W.zones) z.in.clear();
-    if (npcs) for (const n of W.npcs) { W.stop(n); n.held = null; n.pos = [...n.home.pos]; n.yaw = n.home.yaw; n.state = 'up'; n.slide = 0; n.since = W.t; n.zones.clear(); n.seen = new Set(); n.sits = false; n.pass = false; n.push = 0; n.col.setCollisionGroups(GR.npc); n.onReset?.(); }
+    if (npcs) for (const n of W.npcs) { if (n.state === 'sack' && keep) continue; W.stop(n); n.held = null; n.pos = [...n.home.pos]; n.yaw = n.home.yaw; n.state = 'up'; n.butt = false; n.ride = null; n.slide = 0; n.since = W.t; n.zones.clear(); n.seen = new Set(); n.sits = false; n.pass = false; n.push = 0; n.col.setCollisionGroups(GR.npc); n.onReset?.(); }
     P.zones.clear();
-    for (const p of W.props) if (!p.fixed) { track(p, center(p)); p.placed = [...p.zones][0] ?? null; }
+    for (const p of W.props) if (!p.fixed && p.state === 'free') { track(p, center(p)); p.placed = [...p.zones][0] ?? null; }
     track(P, add(P.pos, [0, 0.1, 0])); mute = false;
     bus.emit('reset', { t: W.t, id: 'world', tag: 'world', by: 'player', pos: [...P.pos] });
   };

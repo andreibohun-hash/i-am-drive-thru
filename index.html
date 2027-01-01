@@ -1,14 +1,48 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<link rel="icon" href="data:,"><title>I Am Drive-Thru · Moo-Thru</title>
+<meta charset="utf-8"><link rel="icon" href="data:,">
+<title>I Am Drive-Thru</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#15121f">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<style>html, body { margin: 0; height: 100%; background: #15121f; }</style>
-<link rel="stylesheet" href="src/style.css"></head>
+<meta name="theme-color" content="#1a0b18">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+html, body { margin: 0; height: 100%; background: #1a0b18; }
+/* Экран загрузки живёт в самой странице, чтобы появиться раньше движка. Уходит, когда игра готова. */
+@font-face { font-family: LoadFont; src: url(vendor/nunito-latin.woff2) format('woff2'); font-weight: 200 1000; font-display: swap; unicode-range: U+0000-02FF, U+2000-206F; }
+@font-face { font-family: LoadFont; src: url(vendor/nunito-cyr.woff2) format('woff2'); font-weight: 200 1000; font-display: swap; unicode-range: U+0400-052F; }
+#load { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 99999; overflow: hidden; background: #1a0b18; color: #fff3df; font-family: LoadFont, system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; transition: opacity .55s ease; }
+#load.off { opacity: 0; pointer-events: none; }
+#load .art { position: absolute; inset: -2%; background: url(src/loading.webp) 70% 6% / cover no-repeat; animation: load-in .5s ease both, load-drift 16s ease-in-out infinite alternate; }
+#load .dim { position: absolute; inset: 0; background: linear-gradient(90deg, #1a0b18e8 0%, #1a0b1890 30%, #1a0b1800 48%); }
+#load .box { position: absolute; left: max(5.5%, env(safe-area-inset-left)); top: 50%; width: 42%; max-width: 460px; transform: translateY(-50%); }
+#load h1 { margin: 0; font-weight: 1000; font-size: clamp(34px, 8vw, 88px); line-height: .88; color: #fff3df; text-shadow: 0 3px 0 #d8323f, 0 8px 24px #000a; transform: rotate(-2deg); transform-origin: 0 50%; } #load h1 small { display: block; font-size: .42em; color: #fff3df; text-shadow: 0 2px 0 #5a1420; margin-bottom: .1em; }
+#load .bar { height: 12px; margin-top: 7%; border-radius: 99px; background: #0006; overflow: hidden; box-shadow: inset 0 0 0 1.5px #ff7ab055; } #load .bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #d8323f, #ffcf45); transform-origin: 0 50%; transform: scaleX(var(--p, 0)); }
+#load .row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-top: 10px; font-size: 16px; font-weight: 800; min-height: 2.4em; } #load .row span { transition: opacity .25s; } #load .row b { font-weight: 1000; font-size: 20px; }
+#load .again { display: none; margin-top: 8px; padding: 11px 20px; border: 0; border-radius: 12px; background: #ffcf45; color: #3a1420; font: 900 16px/1 LoadFont, system-ui, sans-serif; } #load.bad .again { display: inline-block; }
+@keyframes load-in { from { opacity: 0 } } @keyframes load-drift { to { transform: scale(1.05) translateX(-1%) } }
+@media (orientation: portrait) and (pointer: coarse) { #load { width: 100vh; width: 100dvh; height: 100vw; transform-origin: 0 0; transform: translateX(100vw) rotate(90deg); } #load h1 { font-size: clamp(34px, 8vh, 88px); } }
+@media (prefers-reduced-motion: reduce) { #load .art { animation: none; } }
+</style>
+</head>
 <body>
+<div id="load"><div class="art"></div><div class="dim"></div><div class="box"><h1><small>I Am</small>Drive-Thru</h1><div class="bar"><i></i></div><div class="row"><span></span><b>0%</b></div><button class="again"></button></div></div>
+<script>
+/* Полоса честная: байты, которые пришли, против того, сколько пришло в прошлый раз (первый раз — GUESS). */
+(() => {
+  const GUESS = 4e6, KEY = 'drivethru.load', $ = (s) => document.querySelector('#load ' + s), box = document.getElementById('load'), lang = new URLSearchParams(location.search).get('lang') ?? ((navigator.languages ?? [navigator.language ?? 'en']).map((l) => String(l).slice(0, 2).toLowerCase()).find((l) => l === 'ru' || l === 'en') ?? 'en');
+  const SAY = { en: ['Warming up the heat lamp.', 'Headset test: moo. Moo. MOO.', 'Shake machine: still broken. Since 2019.', 'Ironing the cow suit. Just in case.', 'Rule one: smile. Rule two: Gary is watching.', 'Counting straws. All of them too straight.'],
+    ru: ['Грею лампу над бургерами.', 'Проверка гарнитуры: му. Му. МУ.', 'Коктейльный аппарат сломан. С 2019 года.', 'Глажу костюм коровы. На всякий случай.', 'Правило первое: улыбайся. Второе: Гэри смотрит.', 'Считаю трубочки. Все слишком прямые.'] }[lang === 'ru' ? 'ru' : 'en'];
+  const BAD = lang === 'ru' ? ['Связь прервалась. Ещё раз?', 'Ещё раз'] : ['Bad connection. Try again?', 'Try again'], ready = () => !!window.I_AM_DRIVE_THRU?.core;
+  let total = GUESS, got = 0, p = 0, line = -1, last = performance.now(), done = false, moved = last; const t0 = last; try { const v = +localStorage.getItem(KEY); if (v > 1e6) total = v; } catch {}
+  const F = window.fetch; window.fetch = async (...a) => { const r = await F(...a); if (done || !r.body || !r.ok) return r; const out = new Response(r.body.pipeThrough(new TransformStream({ transform(c, k) { got += c.byteLength; moved = performance.now(); k.enqueue(c); } })), { status: r.status, statusText: r.statusText, headers: r.headers }); Object.defineProperty(out, 'url', { value: r.url }); return out; };
+  const say = () => { const s = $('span'); s.style.opacity = 0; setTimeout(() => { line = (line + 1) % SAY.length; s.textContent = SAY[line]; s.style.opacity = 1; }, line < 0 ? 0 : 300); }; say(); const talk = setInterval(say, 3400);
+  const bad = () => { if (done || ready() || box.classList.contains('bad')) return; clearInterval(talk); box.classList.add('bad'); $('span').textContent = BAD[0]; const b = $('.again'); b.textContent = BAD[1]; b.onclick = () => location.reload(); };
+  addEventListener('unhandledrejection', () => setTimeout(bad, 1500)); addEventListener('error', () => setTimeout(bad, 1500));
+  const tick = () => { const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; const goal = ready() ? 1 : Math.min(0.97, Math.min(0.12, (now - t0) / 1000 * 0.03) + 0.88 * Math.min(1, got / total)); p += (Math.max(goal, p) - p) * (1 - Math.exp(-dt * (goal === 1 ? 14 : 5))); $('.bar i').style.setProperty('--p', p); $('b').textContent = Math.round(p * 100) + '%';
+    if (goal === 1 && p > 0.985) { done = true; window.fetch = F; clearInterval(talk); try { localStorage.setItem(KEY, Math.round(got)); } catch {} box.classList.add('off'); setTimeout(() => box.remove(), 700); return; } if (now - moved > 45000) bad(); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+})();
+</script>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

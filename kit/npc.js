@@ -29,6 +29,7 @@ export const POSES = {
   shrug: { u: [-8, 0, 24], f: [-70, 0, 48], h: [0, 0, 50], sec: 1.5, head: [0, 0, 10] }, catch: { u: [-50, 0, 4], f: [-46, 0, -4] },
   wave: { R: { u: [-12, 0, 148], f: [0, 0, 16] }, wag: [0, 0, 26], sec: 1.8 }, point: { R: { u: [-88, 0, 0], f: [-4, 0, 0] }, sec: 1.4 },
   shake: { R: { u: [-64, 0, 14], f: [-100, 0, 0] }, wag: [22, 0, 0], sec: 1.6 }, facepalm: { R: { u: [-84, 0, -22], f: [-122, 0, 0] }, sec: 1.8, head: [16, 0, 0] },
+  gasp: { u: [-58, 0, -14], f: [-126, 0, -6], sec: 1.3, head: [-7, 0, 0] }, clutch: { u: [-116, 0, 34], f: [-128, 0, 0], sec: 2, head: [9, 0, 0], sway: 1 }, spread: { u: [-34, 0, 40], f: [-34, 0, 20], h: [0, 0, 40], sec: 1.6, head: [-6, 0, 0] },      // ахнул, схватился за голову, развёл руками: «ну и что это?»
   think: { R: { u: [-46, 0, -12], f: [-128, 0, 0] }, L: { u: [-28, 0, 4], f: [-84, 0, -52] }, sec: 2.2, head: [4, 0, 8] }, phone: { R: { u: [-58, 0, 4], f: [-92, 0, 0] } },
   hold: { R: { u: [-26, 0, 8], f: [-74, 0, 0] } }, carry: { u: [-34, 0, 4], f: [-66, 0, -6] }, laugh: { u: [-24, 0, 14], f: [-96, 0, -34], sec: 1.8, hop: 0.6, head: [-14, 0, 0] },
   throw: { R: { u: [-170, 0, 12], f: [-40, 0, 0] }, sec: 0.45, chop: 1 }, dance: { u: [-60, 0, 50], f: [-80, 0, 0], sec: 3, dance: 1 },
@@ -158,58 +159,75 @@ export function createFigure(look, view, pal, { lite = false } = {}) {
   return F;
 }
 
-export function createNpcs({ W, view, theme, seed = 5 }) {
+export function createNpcs({ W, view, theme, seed = 5, actors = null }) {
+  const pend = new Map(), stub = () => { const outer = new THREE.Group(), inner = new THREE.Group(), B = {}, asked = []; outer.add(inner); for (const b of BONES) { const o = new THREE.Object3D(); o.position.set(...b.p); B[b.n] = o; (b.up ? B[b.up] : inner).add(o); } return { outer, inner, B, mouth: { userData: { shape() {} } }, worn: {}, q: {}, tris: 0, actor: null, asked, wear: (...a) => { asked.push(a); } }; };      // модель ещё едет: кости есть, рисовать нечего
   const list = [], N = { list, frame: (k, now, dt) => { for (const c of list) c.frame(k, now, dt); } };
   /** Тело без персонажа в мире: игрок на снимке. n — готовая запись тела. */
   N.ghost = (n) => { const c = N.add(n.spec, {}, n); list.splice(list.indexOf(c), 1); c.figure.outer.visible = false; return c; };
   N.add = (o, hooks, given) => {
-    const n = given ?? W.addNpc(o), F = createFigure(o.look, view, theme.palette, { lite: o.lite }), B = F.B, S = n.height / 1.7, R = mulberry32(seed * 977 + list.length * 131), P = W.player;
-    F.inner.scale.setScalar(S); view.scene.add(F.outer);
+    const n = given ?? W.addNpc(o), body = { ...o, seed: list.length * 2.7 }, soon = o.model && pend.get(o.model); let F = soon ? stub() : o.model ? actors.make(o.model, BONES, body) : createFigure(o.look, view, theme.palette, { lite: o.lite }), B = F.B; const S = n.height / 1.7, R = mulberry32(seed * 977 + list.length * 131), P = W.player;
+    const dress = () => { if (F.actor) { const wear = F.wear; F.wear = (slot, what, opt) => wear(slot, what, opt, WEAR); for (const [slot, w] of Object.entries(o.look?.wear ?? {})) F.wear(slot, ...(Array.isArray(w) && typeof w[0] === 'string' ? [w[0], { color: w[1] }] : [w])); } else F.inner.scale.setScalar(S); F.outer.userData.person = true; F.outer.userData.npc = n.id; view.scene.add(F.outer); }; dress();
+    soon?.push(async (rest) => { const was = F, G = actors.make(o.model, BONES, body); await view.warmUp(G.outer, rest); if (!list.includes(c)) return; F = G; B = F.B; F.outer.visible = was.outer.visible; was.outer.removeFromParent(); dress(); for (const a of was.asked) F.wear(...a); });      // модель приехала: тело то же, фигура настоящая
     const face = { brow: 0, roll: 0, diff: 0, lid: -30, low: -48, tilt: 0, pupil: 1, smile: 0.35, open: 0, wide: 0.9, teeth: 0, skew: 0, lean: 0, head: 0, wob: 0, shake: 0 }, V = Object.fromEntries(Object.keys(face).map((k) => [k, 0]));
     const st = { mood: o.mood ?? 'calm', until: 0, back: o.mood ?? 'calm', pose: o.pose ?? null, anim: null, animAt: 0, animTo: 0, blinkAt: 1 + R() * 3, talkTo: 0, gaze: [0, 0], gazeAt: 0, yaw: 0, pitch: 0, sit: 0, flinch: { x: 0, v: 0 }, glance: null, seed: R() * 9, walk: o.walk ?? 'normal', gp: { ...GAITS.normal }, ph: 0, g0: 0 }; if (st.walk !== 'mood' && !GAITS[st.walk]) throw new Error('Нет походки ' + st.walk);
     const q = {}; for (const b of ['uArmL', 'uArmR', 'fArmL', 'fArmR', 'handL', 'handR', 'thighL', 'thighR', 'shinL', 'shinR', 'chest', 'neck']) q[b] = Q0;
     n.sits = !!o.sit;
 
     const c = {
-      id: n.id, body: n, figure: F, points: n.points,
+      id: n.id, body: n, get figure() { return F; }, points: n.points,
       get pos() { return [...n.pos]; }, get state() { return n.state; }, get moodName() { return st.mood; }, get held() { return n.held; }, get yaw() { return n.yaw / DEG; }, get busy() { return !!n.goal && !n.goal.quiet; },
-      goTo(to, opt) { n.asleep = false; W.goTo(n, to, opt); return c; }, stop() { W.stop(n); return c; },
+      goTo(to, opt) { W.patrol.pause(n); n.asleep = false; W.goTo(n, to, opt); return c; }, stop() { W.patrol.pause(n); W.stop(n); return c; },
       /** Идти следом за целью, держась в near метрах; кончить — stop(). */
-      follow(to = 'player', opt) { n.asleep = false; W.follow(n, to, opt); return c; },
+      follow(to = 'player', opt) { W.patrol.pause(n); n.asleep = false; W.follow(n, to, opt); return c; },
       /** Повернуться: градусы по миру или точка. */
       turnTo(x) { const p = typeof x === 'number' ? null : W.spotOf(x, n); n.turnTo = p ? Math.atan2(p[0] - n.pos[0], p[2] - n.pos[2]) : x * DEG; return c; },
+      /** Обход: npc.patrol(['hall', { at: 'tree', look: ['sofa', 60], say: t('kto') }], { look, say }) — README, «Обход с фонариком». patrol() — продолжить, patrol(null) — кончить. */
+      patrol(points, opt) { W.patrol.set(c, n, points, opt); return c; }, check(at, opt) { W.patrol.check(c, n, at, opt); return c; }, get patrolling() { return W.patrol.of(n); },
+      /** Найти пакость: подойти, посмотреть, ахнуть, сказать — и дальше по обходу: npc.inspect([1.2, 1.3, 7], { say, pose: ['gasp', 'clutch'], mood, sec }) — README, «Нашёл пакость». */
+      inspect(at, opt) { W.patrol.inspect(c, n, at, opt); return c; },
+      /** Поскользнулся: едет far метров, садится на пол, sit секунд сидит и встаёт. На вещи со slip: true — сам. */
+      slip(opt) { W.slip(n, opt); return c; },
       /** Дальность и угол взгляда. */
       eyes({ sight, fov, watch } = {}) { if (sight) n.sight = sight; if (fov) n.fov = fov; if (watch) n.watch = watch; return c; },
-      /** 'player', id предмета или персонажа, [x, y, z], null — смотреть куда хочется. */
+      /** 'player', 'belly' (живот игрока), 'hands', 'feet', id предмета или персонажа, [x, y, z], null — смотреть куда хочется. */
       lookAt(x) { n.look = x ?? null; return c; },
       /** Настроение; sec — через столько вернуться к прежнему. */
-      mood(name, sec) { if (!MOODS[name]) throw new Error('Нет настроения ' + name); if (!sec) st.back = name; else if (st.mood === st.back || !st.until) st.back = st.mood; if (name !== st.mood) { st.mood = name; st.pop = W.t; if (MOODS[name].pose === 'surprised') st.hop = W.t; } st.until = sec ? W.t + sec : 0; n.asleep = name === 'asleep'; return c; },
+      mood(name, sec) { if (!MOODS[name]) throw new Error('Нет настроения ' + name); if (!sec) st.back = name; else if (st.mood === st.back || !st.until) st.back = st.mood; if (name !== st.mood) { st.mood = name; st.pop = W.t; if (MOODS[name].pose === 'surprised') st.hop = W.t; if (MOODS[name].lid < -60) { st.wide = W.t + 1.4; st.blinkAt = Math.max(st.blinkAt, st.wide + 0.3); } } st.until = sec ? W.t + sec : 0; n.asleep = name === 'asleep'; return c; },
       /** Разовое движение поверх позы: wave, point, shake, facepalm, shrug, cheer, laugh, think, throw, dance… */
       play(name, sec) { const p = POSES[name]; if (!p) throw new Error('Нет движения ' + name); st.anim = name; st.animAt = W.t; st.animTo = W.t + (sec ?? p.sec ?? 1.5); return c; },
       /** Постоянная поза; null — по настроению. */
       pose(name) { if (name && !POSES[name]) throw new Error('Нет позы ' + name); st.pose = name ?? null; return c; },
-      sit(on = true, yaw) { n.sits = !!on; if (yaw !== undefined) n.yaw = yaw * DEG; return c; },
+      sit(on = true, yaw) { if (on) W.patrol.pause(n); n.sits = !!on; if (yaw !== undefined) n.yaw = yaw * DEG; return c; },
       /** Реплика в облачке: строка или ряд значков ['🍔', 'noise', '🥤']; 'noise' — помеха. sec — сколько держать. */
       say(what, sec) { const len = Array.isArray(what) ? what.length * 5 : String(what).length; sec ??= clamp(0.9 + len * 0.055, 1.4, 5); st.talkTo = W.t + Math.min(sec, 0.35 + len * 0.045); hooks.say?.(c, what, sec); return c; },
       quiet() { st.talkTo = 0; hooks.say?.(c, null, 0); return c; },
-      hold(p) { W.npcHold(n, typeof p === 'string' ? W.prop(p) : p); return c; }, drop() { W.npcDrop(n); return c; }, throwAt(to, speed) { c.play('throw'); W.after(0.16, () => W.npcThrow(n, to, speed)); return c; },
-      /** Ловит руками то, что в него кидают: true, метка предмета или функция. false — перестал. */
-      catch(what = true) { n.catching = what; return c; },
+      hold(p) { p = typeof p === 'string' ? W.prop(p) : p; if (p && F.actor) { st.take = { pos: [...p.pos], q: [...p.q], at: W.t + 0.12, to: W.t + 0.5 }; F.actor.reachTo(W.center(p), W.t, 0.34); } W.npcHold(n, p); return c; }, drop() { W.npcDrop(n); return c; }, throwAt(to, speed) { c.play('throw'); W.after(0.16, () => W.npcThrow(n, to, speed)); return c; },
+      /** Ловит руками то, что в него кидают: true, метка предмета или функция. false — перестал. ready: false — руки поднимает, только когда вещь уже летит. Своя поза (pose) главнее: её перебивает только летящая вещь. */
+      catch(what = true, { ready = true } = {}) { n.catching = what; n.catchReady = ready; return c; },
       /** Походка из GAITS; 'mood' — сама по настроению. */
       walk(name = 'normal') { if (name !== 'mood' && !GAITS[name]) throw new Error('Нет походки ' + name); st.walk = name; return c; },
       fall(impulse, lie) { W.fall(n, impulse, 'world', lie); return c; }, wear(slot, what, opt) { F.wear(slot, what, opt); return c; },
       canSee: (x) => W.viewOf(n, x).seen, viewOf: (x) => W.viewOf(n, x), headPos: () => W.headOf(n),
-      teleport(at, yaw) { W.stop(n); n.pos = [...(Array.isArray(at) ? at : W.spotOf(at, n))]; n.prev = [...n.pos]; if (yaw !== undefined) n.yaw = n.prevYaw = yaw * DEG; return c; },
-      show(on) { F.outer.visible = !!on; return c; },
+      /** Рука к точке: 'belly', 'face', 'hands', id вещи или человека, [x, y, z] или () => точка — следит за ней сама. sec — сколько держать; hand — 'R' или 'L' (по умолчанию свободная);
+          point — указательным пальцем; back — не дотянуть на столько метров (меняй на ходу — выйдет тычок). null — опустить. Где кончик пальца — fingertip(). */
+      reach(x, sec = 0.45, { hand, point = false, back = 0, tau = 0.07 } = {}) { if (!F.actor) return c; const s = hand ?? (n.torch || n.held ? 'L' : 'R'); if (x === null) { F.actor.reachTo(null, W.t, 0, { hand }); return c; } F.actor.reachTo(typeof x === 'function' ? x : () => W.gazeAt(x, n), W.t, sec, { hand: s, point, back, tau }); return c; },
+      /** Кончик указательного пальца в мире — для вмятин и касаний; null — у лепной фигуры или до первого кадра. */
+      fingertip(hand = 'R') { return F.tips?.[hand] ?? null; },
+      /** Одни глаза: косится на точку sec секунд, голова остаётся как была. */
+      eyesTo(x, sec = 1) { st.peek = x === null ? null : { x, to: W.t + sec }; return c; },
+      teleport(at, yaw) { W.patrol.pause(n); W.stop(n); n.pos = [...(Array.isArray(at) ? at : W.spotOf(at, n))]; n.prev = [...n.pos]; if (yaw !== undefined) n.yaw = n.prevYaw = yaw * DEG; return c; },
+      show(on) { st.shown = !!on; F.outer.visible = !!on && !st.veil; return c; },
     };
-    n.onHit = (e) => { st.flinch.v += 9; st.flinchDir = e.dir; hooks.hit?.(c, e); if (n.auto && e.part !== 'hands') { st.glance = { at: P.pos, to: W.t + 1.6 }; if (e.force < n.tough) c.mood('angry', 3); } };
+    n.onHit = (e) => { st.flinch.v += 9; st.flinchDir = e.dir; hooks.hit?.(c, e); if (F.actor && e.force > n.tough * 0.45 && n.state === 'up' && !n.goal && !n.sits) F.actor.once('hit', W.t, { rate: 1.25, sec: 0.7 }); if (n.auto && e.part !== 'hands') { st.glance = { at: P.pos, to: W.t + 1.6 }; if (e.force < n.tough) c.mood('angry', 3); } };
     n.onFall = () => { c.mood('panic'); st.back = 'calm'; st.anim = null; hooks.fall?.(c); };
+    n.onSlip = () => { c.mood('panic'); st.back = 'calm'; st.anim = null; hooks.slip?.(c); };
     n.onLift = () => { c.mood('panic'); hooks.lift?.(c); };
     n.onReset = () => { st.mood = st.back = o.mood ?? 'calm'; st.until = 0; st.pose = o.pose ?? null; st.anim = null; st.talkTo = 0; n.sits = !!o.sit; };
     n.hear = (e) => { if (n.state !== 'up' || !n.auto || e.id === n.id) return; const d = Math.hypot(e.pos[0] - n.pos[0], e.pos[2] - n.pos[2]); if (d > 15 * e.loud + 1) return; W.emit('npc.hear', { id: n.id, npc: n.id, tag: n.tag, by: e.by, pos: e.pos, loud: e.loud, what: e.id }); if (n.asleep) return; st.glance = { at: [...e.pos], to: W.t + 1 + e.loud }; if (e.loud > 0.5 && st.mood === 'calm') c.mood('surprised', 0.9); };
 
     let was = 'up';
     c.frame = (k, now, dt) => {
+      { const gone = n.state === 'sack' || !!view.away?.(n); if (gone !== st.gone || gone) { st.gone = gone; F.outer.visible = !gone && st.shown !== false; if (n.held) view.meshOf(n.held).visible = !gone; } if (gone) return; if (st.veil !== (st.veil = !!view.unseen?.(n))) { F.outer.visible = !st.veil && st.shown !== false; if (n.held) view.meshOf(n.held).visible = !st.veil; } }      // его место спрятано: рисовать нечего
       if (st.until && now > st.until) { st.until = 0; st.mood = st.back; }
       if (n.state !== was) { if (n.state === 'down') { st.mood = 'dizzy'; hooks.down?.(c); } if (n.state === 'rising') st.mood = 'surprised'; if (was === 'rising' && n.state === 'up') { st.mood = st.back = n.auto ? 'angry' : 'calm'; if (n.auto) { c.play('shake'); st.back = o.mood ?? 'calm'; st.until = now + 3.5; } hooks.up?.(c); } was = n.state; }
       const M = MOODS[st.mood], t = now + st.seed, since = now - n.since, up = n.state === 'up', pop = 0.05 + 0.05 * (st.pop && now - st.pop < 0.3 ? 0 : 1);
@@ -220,13 +238,15 @@ export function createNpcs({ W, view, theme, seed = 5 }) {
       if (now > st.blinkAt && !n.asleep) { st.blink = now; st.blinkAt = now + 1.6 + R() * 3.4; }
       const bl = st.blink ? clamp(1 - Math.abs((now - st.blink) / 0.07 - 1)) : 0, lid = lerp(face.lid, 58, bl);
       // взгляд: цель → голова → глаза
-      const target = st.glance && now < st.glance.to ? st.glance.at : n.look ? (n.look === 'player' ? add(P.pos, [0, P.eye, 0]) : Array.isArray(n.look) ? n.look : W.npc(n.look) ? W.headOf(W.npc(n.look)) : W.spotOf(n.look, n)) : null;
+      const target = st.glance && now < st.glance.to ? st.glance.at : n.look ? (Array.isArray(n.look) ? n.look : W.gazeAt(n.look, n)) : null;
       let gy = 0, gp = 0;
       if (target) { const h = W.headOf(n), v = sub(target, h), d = Math.hypot(v[0], v[2]); gy = angDiff(n.yaw, Math.atan2(v[0], v[2])); gp = -Math.atan2(v[1], Math.max(0.3, d)); }
       else { if (now > st.gazeAt) { st.gazeAt = now + 0.8 + R() * 2.6; st.gaze = [(R() - 0.5) * 1.1, (R() - 0.4) * 0.3]; } if (!n.goal) [gy, gp] = st.gaze; }
       if (!up || n.asleep) gy = gp = 0;
       const hy = clamp(gy, -1.15, 1.15), hp = clamp(gp, -0.6, 0.65); st.yaw = lerp(st.yaw, hy * 0.8, ease(dt, 0.11)); st.pitch = lerp(st.pitch, hp * 0.8, ease(dt, 0.11)); n.headYaw = st.yaw;
-      const ey = clamp(gy - st.yaw, -0.5, 0.5), ep = clamp(gp - st.pitch, -0.35, 0.35), spin = M.wobble ? t * 9 : 0;
+      if (st.peek && now > st.peek.to) st.peek = null; const pk = st.peek && up && !n.asleep ? W.gazeAt(st.peek.x, n) : null; if (pk) { const h = W.headOf(n), v = sub(pk, h); gy = angDiff(n.yaw, Math.atan2(v[0], v[2])); gp = -Math.atan2(v[1], Math.max(0.3, Math.hypot(v[0], v[2]))); }
+      const ex = clamp(gy - st.yaw, -0.5, 0.5), ew = clamp(gp - st.pitch, -0.35, 0.35); if (Math.hypot(ex - (st.ex ?? ex), ew - (st.ew ?? ew)) > 0.3 && now - (st.blink ?? 0) > 0.5 && now > (st.wide ?? 0)) st.blinkAt = now; st.ex = ex; st.ew = ew;      // большой перевод взгляда — моргание; на пике испуга глаза распахнуты
+      const ey = st.ey = lerp(st.ey ?? ex, ex, ease(dt, 0.018)), ep = st.ep = lerp(st.ep ?? ew, ew, ease(dt, 0.018)), spin = M.wobble ? t * 9 : 0;
       for (const [s, sg] of [['L', 1], ['R', -1]]) {
         QS(B['eye' + s], M.wobble ? qEuler(Math.sin(spin * sg) * 16, Math.cos(spin * sg) * 16, 0) : qEuler(ep / DEG, ey / DEG, 0)); B['pupil' + s].scale.set(face.pupil, face.pupil, 1);
         QS(B['lidU' + s], qMul(qEuler(0, 0, sg * face.tilt), qEuler(lid + (ep / DEG) * 0.4, 0, 0))); QS(B['lidD' + s], qEuler(-lerp(face.low, 0, bl * 0.6) - 0, 0, 0));
@@ -234,30 +254,36 @@ export function createNpcs({ W, view, theme, seed = 5 }) {
       }
       F.mouth.userData.shape({ smile: face.smile, open: face.open, wide: face.wide, teeth: clamp(face.teeth), skew: face.skew, wob: face.wob, t });
       // тело
-      const pose = st.anim && now < st.animTo ? st.anim : (st.anim = null, !up ? (n.state === 'falling' || n.state === 'lifted' || n.state === 'flying' ? 'panic' : n.state === 'down' ? 'limp' : 'idle') : n.catching ? 'catch' : st.pose ?? (n.held ? (n.held.grab === 'two' ? 'carry' : 'hold') : M.pose)), A = POSES[pose], el = now - st.animAt;
+      const pose = st.anim && now < st.animTo ? st.anim : (st.anim = null, !up ? (n.state === 'falling' || n.state === 'sliding' || n.state === 'lifted' || n.state === 'flying' ? 'panic' : n.state === 'down' ? 'limp' : 'idle') : st.pose ? (n.coming ? 'catch' : st.pose) : n.catching && (n.coming || n.catchReady !== false) ? 'catch' : (n.held ? (n.held.grab === 'two' ? 'carry' : 'hold') : M.pose)), A = POSES[pose], el = now - st.animAt;
       const want = GAITS[st.walk === 'mood' ? MOODWALK[st.mood] ?? 'normal' : st.walk], G = st.gp; for (const key in want) G[key] = lerp(G[key], want[key], ease(dt, 0.16));
       st.ph += (n.gait - st.g0) / S * 2.6 / Math.sin(G.leg * DEG); st.g0 = n.gait;      // фаза копится: смена походки не дёргает ногу
       const walk = up ? clamp(n.vel / 0.7) : 0, ph = st.ph, sw = Math.sin(ph), jog = clamp((n.vel - 1.8) / 1.5), quick = pose === 'throw' ? 0.03 : st.anim ? 0.07 : 0.1;
       const setQ = (b, e, tau = quick) => { q[b] = qSlerp(q[b], e, ease(dt, tau)); return q[b]; };
       for (const [s, sg] of [['L', 1], ['R', -1]]) {
-        const a = A[s] ?? (A.u ? A : POSES[n.held && s === 'R' ? 'hold' : 'idle']), own = !!(A[s] || A.u) && pose !== 'idle'; let u = [...a.u], f = [...a.f], h = a.h ?? [0, 0, 0];
+        const lamp = n.torch && s === 'R' && up, a = lamp ? { u: [-58 - n.torch.dir[1] * 46, 0, 26], f: [-84 - n.torch.dir[1] * 12, 0, 0] } : A[s] ?? (A.u ? A : POSES[n.held && s === 'R' ? 'hold' : 'idle']), own = lamp || !!(A[s] || A.u) && pose !== 'idle'; let u = [...a.u], f = [...a.f], h = a.h ?? [0, 0, 0];
         if (!own || pose === 'hold') { const m = pose === 'hold' && s === 'R' ? 0.2 : 1; u[0] += sw * sg * G.arm * walk * m; u[2] += G.out * walk * m; f[0] -= (G.el + 46 * jog) * walk * m; u[2] += Math.sin(t * 1.7) * 1.6; }
         if (A.flail) { u[0] += Math.sin(t * 19 + sg) * 20; u[2] += Math.cos(t * 16 + sg * 2) * 22; } if (A.wag && own) { const w = Math.sin(el * 15); f = f.map((v, i) => v + A.wag[i] * w); }
         if (A.chop) u[0] = lerp(-185, -40, smooth(el / 0.26)); if (A.dance) { u[0] += Math.sin(t * 9 + sg) * 40; f[0] += Math.cos(t * 9) * 25; } if (face.shake > 0.05 && own && !A.flail) { u[2] += Math.sin(t * 33) * 1.5 * face.shake; }
         const D = DOWN[s], Di = qInv(D), wrap = (e) => qMul(Di, qMul(qEuler(...mirror(e, sg)), D));
         QS(B['uArm' + s], qMul(setQ('uArm' + s, qEuler(...mirror(u, sg))), D)); QS(B['fArm' + s], setQ('fArm' + s, wrap(f))); QS(B['hand' + s], setQ('hand' + s, wrap(h)));
-        const twitch = !up && n.state !== 'rising' ? Math.sin(t * (n.state === 'down' ? 3 : 21) + sg * 1.6) * (n.state === 'down' ? 8 : 38) : 0, fwd = n.sits ? 86 : (sw * sg * (G.leg + 14 * jog) + G.low * 260) * walk + twitch, bend = n.sits ? 84 : (Math.max(0, Math.cos(ph) * sg) * (G.knee + 40 * jog) + G.low * 520) * walk + Math.max(0, twitch);
+        const butt = n.butt && n.state !== 'rising', twitch = !up && !butt && n.state !== 'rising' ? Math.sin(t * (n.state === 'down' ? 3 : 21) + sg * 1.6) * (n.state === 'down' ? 8 : 38) : 0, fwd = n.sits || butt ? 86 : (sw * sg * (G.leg + 14 * jog) + G.low * 260) * walk + twitch, bend = butt ? 14 : n.sits ? 84 : (Math.max(0, Math.cos(ph) * sg) * (G.knee + 40 * jog) + G.low * 520) * walk + Math.max(0, twitch);
         QS(B['thigh' + s], setQ('thigh' + s, qEuler(-fwd, 0, n.sits ? sg * 5 : sg * 2), 0.04)); QS(B['shin' + s], setQ('shin' + s, qEuler(bend, 0, 0), 0.04));
       }
       spring(st.flinch, 0, Math.min(dt, 0.05), 160, 0.4);
       const breath = Math.sin(t * (st.mood === 'panic' ? 11 : 2.1)), hop = (st.hop && now - st.hop < 0.28 ? Math.sin((now - st.hop) / 0.28 * Math.PI) * 0.09 : 0) + (A.hop ? Math.abs(Math.sin(el * 11)) * 0.06 * A.hop : 0) + (M.bounce && !walk ? Math.abs(Math.sin(t * 6)) * 0.012 : 0) + (A.dance ? Math.abs(Math.sin(t * 9)) * 0.05 : 0);
-      st.sit = lerp(st.sit, n.sits ? 1 : 0, ease(dt, 0.12)); B.hips.position.y = 0.62 - st.sit * (0.52 - (o.sitHeight ?? 0.45) / S) + (Math.abs(Math.cos(ph)) ** (1 + G.snap * 1.6) * G.bob - G.low) * walk + hop; B.hips.position.x = (st.walk === 'normal' ? sw : -Math.cos(ph)) * G.sway * walk;
-      const jit = face.shake * Math.sin(t * 41) * 0.8, hd = A.head ?? [0, 0, 0];
+      const flo = !F.actor && n.butt && !up && n.state !== 'rising'; st.sit = lerp(st.sit, n.sits || flo ? 1 : 0, ease(dt, flo ? 0.05 : 0.12)); B.hips.position.y = 0.62 - st.sit * (0.52 - (flo ? 0.02 : o.sitHeight ?? 0.45) / S) + (Math.abs(Math.cos(ph)) ** (1 + G.snap * 1.6) * G.bob - G.low) * walk + hop; B.hips.position.x = (st.walk === 'normal' ? sw : -Math.cos(ph)) * G.sway * walk;
+      const jit = face.shake * Math.sin(t * 41) * 0.8, hd = A.sway ? add(A.head, [0, 0, Math.sin(el * 6.5) * 9]) : A.head ?? [0, 0, 0];
       QS(B.chest, setQ('chest', qEuler(face.lean + breath * 0.8 + (6 * jog + G.lean) * walk - st.flinch.x * 30, sw * G.twist * walk, (st.walk === 'normal' ? sw : Math.cos(ph)) * G.roll * walk + jit + (A.dance ? Math.sin(t * 9) * 10 : 0)), 0.05)); B.chest.scale.setScalar(1 + breath * 0.006);
       QS(B.neck, setQ('neck', qEuler(st.pitch / DEG + face.head - face.lean * 0.7 + (G.head - G.lean * 0.6) * walk + hd[0] + st.flinch.x * 45 + talk * 4, st.yaw / DEG + hd[1] + jit * 2, hd[2] - (st.walk === 'normal' ? sw * 3 : Math.cos(ph) * G.roll * 0.7) * walk + Math.sin(t * 0.9) * 1.5 + (M.wobble ? Math.sin(t * 5) * 9 : 0)), 0.045));
+      if (F.actor) {      // модель из GLB: та же голова, другое тело
+        if (n.torch && up) F.actor.aimHand(n.torch.grip(n), n.torch.dir, now);
+        F.actor.frame({ k, now, dt, n, st, M, face, bl, talk, ey, ep, walk, ph, sits: n.sits, seat: o.sitHeight, poseName: pose, sideL: !!(A.L || A.u), sideR: !!(A.R || A.u), asleep: n.asleep, hop, lean: face.lean + breath * 0.7 - st.flinch.x * 30 + (walk ? 0 : 0), twist: st.anim === 'shake' ? Math.sin(t * 15) * 4 : 0, headX: face.head - face.lean * 0.7 + hd[0] + st.flinch.x * 45 + talk * 4, headZ: hd[2] + jit * 2 + Math.sin(t * 0.9) * 1.5 + (M.wobble ? Math.sin(t * 5) * 9 : 0) });
+        if (n.held) { const p = n.held, m = view.meshOf(p); p.shown = true; const two = p.grab === 'two', q0 = two ? qMul(qAxis([0, 1, 0], F.rootYaw), qEuler(...(p.spec.npcHold?.rot ?? [0, 0, 0]))) : qMul(qMul(F.palmQ, qEuler(0, 0, 90)), qEuler(...(p.spec.npcHold?.rot ?? [0, 0, 0]))), grip = p.model.box, off = p.spec.npcHold?.at ?? [0, 0, 0], late = st.take && now < st.take.to ? 1 - smooth((now - st.take.at) / (st.take.to - st.take.at)) : 0; let ctr = two ? F.carryAt ?? n.handPos : n.handPos, pos = sub(add(ctr, qRot(q0, off)), qRot(q0, two ? grip.c : [grip.c[0], grip.c[1], grip.c[2]])), q1 = q0; if (late > 0) { pos = mix(pos, st.take.pos, late); q1 = qSlerp(q0, st.take.q, late); } m.position.set(...pos); QS(m, q1); p.pos = pos; p.q = q1; }
+        return;
+      }
       // место, поворот и падение: валится доской, подпрыгивает, встаёт с шатанием
       const at = mix(n.prev, n.pos, k); let a = 0, y = 0;
-      if (n.state === 'falling') { const e = since / 0.42; a = e < 1 ? 88 * e * e : 88 - 13 * Math.abs(Math.sin((since - 0.42) * 15)) * Math.exp(-(since - 0.42) * 9); y = e < 1 ? Math.sin(e * Math.PI) * 0.22 : 0; } else if (n.state === 'down') a = 88 + Math.sin(t * 3) * 0.8; else if (n.state === 'rising') { const e = smooth(since / 0.62); a = 88 * (1 - e) + Math.sin(since * 14) * 9 * e * (1 - since / 0.95); }
+      if (n.butt || n.state === 'sliding') a = 0; else if (n.state === 'falling') { const e = since / 0.42; a = e < 1 ? 88 * e * e : 88 - 13 * Math.abs(Math.sin((since - 0.42) * 15)) * Math.exp(-(since - 0.42) * 9); y = e < 1 ? Math.sin(e * Math.PI) * 0.22 : 0; } else if (n.state === 'down') a = 88 + Math.sin(t * 3) * 0.8; else if (n.state === 'rising') { const e = smooth(since / 0.62); a = 88 * (1 - e) + Math.sin(since * 14) * 9 * e * (1 - since / 0.95); }
       const f = n.fallDir ?? [0, 0, 1]; F.outer.position.set(at[0], at[1] + y + Math.sin(a * DEG) * 0.13 * S, at[2]); QS(F.outer, a ? qAxis([f[2], 0, -f[0]], a * DEG) : Q0); F.inner.rotation.y = n.prevYaw + angDiff(n.prevYaw, n.yaw) * k;
       // вещь в руке
       F.outer.updateMatrixWorld(true); const e = B.handR.matrixWorld.elements, side = [-e[0], -e[1], -e[2]], hp3 = [e[12], e[13], e[14]], palm = add(hp3, mul(side, 0.055)); n.handPos = palm;
@@ -266,6 +292,8 @@ export function createNpcs({ W, view, theme, seed = 5 }) {
     };
     list.push(c); return c;
   };
+  /** Персонаж: await g.npc.load(url). late: true — не ждать: npc.add ставит его сразу (ходит, видит, слышит), а фигура появится, когда модель приедет — после старта, в свою очередь. */
+  N.load = (url, { late = false } = {}) => { const name = url.split('/').pop().replace(/\.json$/, ''); if (!late || !N.later || actors.has(name)) return actors.load(url); if (!pend.has(name)) { pend.set(name, []); N.later('npc/' + name, async (rest) => { await actors.load(url, rest); const wait = pend.get(name); pend.delete(name); for (const f of wait) await f(rest); }); } return Promise.resolve(null); }; N.clips = (url) => actors.loadClips(url);
   N.get = (id) => list.find((c) => c.id === id);
   return N;
 }

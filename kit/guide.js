@@ -8,16 +8,16 @@ import { TOUCH } from './input.js';
 // кончик пальца — в точке (22, 5) своей сетки 64×80: вокруг него рука и поворачивается
 const HAND = `<svg viewBox="0 0 64 80"><path d="M15.500 47V11.500a6.500 6.500 0 0 1 13 0V31a5.400 5.400 0 0 1 10.600 1.200 5.300 5.300 0 0 1 10 2.400 5 5 0 0 1 8.900 3.400V51c0 7-2.300 11-5.500 15H24.500C19 61 13 54 8.600 48.200a4.900 4.900 0 0 1 6.900-1.200z" fill="#fff" stroke="var(--ink)" stroke-width="3.200" stroke-linejoin="round"/><path d="M28.500 31v11M39.100 33v9M49.100 35.500V42" fill="none" stroke="var(--ink)" stroke-width="2.600" stroke-linecap="round"/><rect x="21.500" y="64" width="34" height="13" rx="4.500" fill="var(--accent)" stroke="var(--ink)" stroke-width="3.200"/></svg>`;
 
-export function createGuide({ hud, view, W, input, t }) {
+export function createGuide({ hud, screen, view, W, input, t }) {
   const e = hud.el('guide', `<div class="lamp"></div><div class="keys"><i>W</i><i>A</i><i>S</i><i>D</i></div><div class="rail"></div><div class="ring"></div><div class="hand">${HAND}</div>`), cap = hud.el('guide-cap'); hud.root.append(e, cap);
   let cur = null, shown = null, x = 0, y = 0, touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0; addEventListener('pointerdown', (ev) => { touch = ev.pointerType !== 'mouse'; }, true);
   const P = W.player, spot = (at) => { if (typeof at === 'function') return at(); if (Array.isArray(at)) return at; const p = W.prop(at); if (p) return W.center(p); const n = W.npc(at); if (n) return [n.pos[0], n.pos[1] + n.height * 0.72, n.pos[2]]; return W.spotOf(at); };
   /** Где рука и что делает — для картинки и для проверок. */
   function plan(s) {
-    const [X, Y] = view.size, tall = X < Y, z = tall ? TOUCH.ZONE.tall : TOUCH.ZONE.wide, walk = { do: 'walk', x: X * z[0] * 0.46, y: Y * (1 - z[1] * 0.42) }, at = s.at;
+    const [X, Y] = view.size, z = TOUCH.ZONE, walk = { do: 'walk', x: X * z[0] * 0.46, y: Y * (1 - z[1] * 0.42) }, at = s.at;
     if (s.do === 'walk' && !at) return walk; if (s.do === 'none' && !at) return { do: 'none', x: X / 2, y: Y * 0.36 };
     if (!at) return { do: s.do ?? 'look', dir: s.dir ?? 1, x: X / 2, y: Y * 0.42 };
-    if (typeof at === 'string' && at.startsWith('btn:')) { const b = input.btns.get(at.slice(4)); if (!b) return null; const r = b.e.getBoundingClientRect(), o = hud.root.getBoundingClientRect(); return { do: s.do ?? 'tap', x: r.x + r.width / 2 - o.x, y: r.y + r.height / 2 - o.y, btn: true, size: r.width }; }
+    if (typeof at === 'string' && at.startsWith('btn:')) { const b = input.btns.get(at.slice(4)); if (!b) return null; const r = screen.rect(b.e); return { do: s.do ?? 'tap', x: r.x + r.width / 2, y: r.y + r.height / 2, btn: true, size: r.width }; }
     if (typeof at === 'string' && at.startsWith('screen:')) { const [a, b] = at.slice(7).split(',').map(Number); return { do: s.do ?? 'tap', dir: s.dir, x: a * X, y: b * Y }; }
     const p = spot(at); if (!p) return null; const q = view.toScreen(p), gap = Math.hypot(p[0] - P.pos[0], p[2] - P.pos[2]);
     if (!q.front || q.x < X * 0.06 || q.x > X * 0.94 || q.y < 40 || q.y > Y * 0.96) {

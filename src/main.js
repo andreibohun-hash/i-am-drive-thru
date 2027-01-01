@@ -1,318 +1,81 @@
-import {menus} from './menu.js'
-import {guide} from './guide.js'
-import {createGame} from '../kit/index.js'
-import {scene} from './scene.js'
-import {food,costumes} from './art.js'
-import {createShift} from './core.js'
-import {CFG,CAST,MENU,SHIFTS,TASKS,LINES,SHOP} from './content.js'
+/* I Am Drive-Thru — сборка на ките: тема, общий экран и правила, главная кнопка, читы. Сама глава — ch1.js: модули общие, следующие главы встают рядом. Карта файлов — README.md. */
+import { createGame } from '../kit/index.js';
+import * as CH1 from './ch1.js';
+import { GARY, READY, START } from './room.js';
+import { createBoss } from './boss.js';
+import { createChain } from './core.js';
+import { createGary } from './gary.js';
+import { createCow } from './cow.js';
+import { createGesture } from './gesture.js';
+import { createScreen, ICON } from './hud.js';
+import { createSay } from './say.js';
+import { createWay } from './way.js';
+import { createGo } from './go.js';
+import { createLead } from './lead.js';
+import { createTutorial } from './tutor.js';
+import { createFinale } from './finale.js';
+import { createSound } from './sound.js';
+import { createStall } from './stall.js';
 
-let shift, serial=0, nozzle='tap', aiming=false, tutor=false, ready=false
-const g=await createGame({id:'i-am-drive-thru',hook:'I_AM_DRIVE_THRU',buttons:[],
-  player:{eye:1.62,at:[0,0,0],pitch:-18,arms:'work'}, settle:.05,
-  save:{cash:0,views:0,owned:[],level:1,trained:false,nofail:false},
-  state:()=>({order:shift?.state(),ready})})
-const room=scene(g)
-const root=document.querySelector('#iam'), data=g.save.data
-const lang=g.lang==='ru'?'ru':'en'
-const l=(en,ru)=>lang==='ru'?ru:en
-const $=id=>document.getElementById(id)
-root.insertAdjacentHTML('beforeend',`<div id="play">
-<div id="header"><div id="brand">MOO<span>THRU</span></div><div id="score"></div><button id="options" aria-label="Menu">☰</button></div>
-<div id="job"></div><div id="patience"><i></i></div><div id="toast"></div><div id="queue"></div>
-<div id="ticket"></div><div id="hint"></div><div id="meter"><div></div></div>
-<div id="pointer">☟</div><div id="targets"></div><div id="packed"></div><div id="bar"></div></div>`)
-const ui=$('play')
-const ids=['burger','donut','kids','fries','cup','tap','bag','blender','window']
-function button(id,title,parent='bar'){
- const el=document.createElement('button')
- el.id=id;el.textContent=title
- $(parent).append(el)
- return el
-}
-for(const id of ids){
- const el=button(id,'','targets')
- el.ariaLabel=MENU[id]?.name[lang]??id
-}
-button('catch','◎','targets')
-button('face','🎯','targets')
-for (const [k,v] of Object.entries({
- radio:l('↻ Repeat','↻ Повтори'),bin:l('Reset','Сброс'),lob:l('Throw','Бросок'),
- pie:l('🥧 Pie them! +10 ▶','🥧 Тортом! +10 ▶'),bell:l('🔔 Gary','🔔 Гэри'),water:'💦',launcher:'🚀'
-})) button(k,v)
-let message='',until=0,tip='',tipAt=0,activeGear=[],lastMood='',flow
-function say(text,seconds=2){
- message=text;until=g.now+seconds
-}
-function gear(){
- activeGear.splice(0,activeGear.length,...(data.unlockAll?Object.keys(SHOP):data.owned))
-}
-g.on('unlock',gear)
-g.hook.protect=on=>shift?.protect(on)
-const icon=id=>MENU[id]?.icon??'▧'
-const send=(kind,info)=>shift.dispatch({kind,by:'player',t:g.now,...info})
-const use=tag=>send('use',{tag})
-const state=()=>shift.state()
-function discard(){
- const p=g.player.held
- if(p)g.props.remove(p)
-}
-function start(day,from=0,jump=false,training=false){
- g.W.useEnd();discard()
- aiming=false;tutor=training;message='';until=0;tip='';lastMood=''
- gear()
- const uniform=activeGear.includes('uniform')
- if(g.hands.look.skin!==(uniform?'#fff0cd':'#f7a928')){
-   g.hands.set('work',{size:.91,...(uniform?{skin:'#fff0cd',tip:'#432533',cuff:'#fa3855'}:{})})
- }
- shift=createShift(day,{from,start:g.now,practice:data.nofail,jump,tutorial:tutor,owned:activeGear})
- room.visit(null)
- room.lighting(day)
- flow?.stop()
- if(tutor)room.visit('mom')
- shift.bus.on('*',e=>{
-   g.log('event',e.kind,JSON.stringify(e))
-   if(e.kind==='arrive'){
-     if(room.driver?.id!==e.driver)room.visit(e.driver,state().detail)
-     g.audio.sfx('honk')
-     g.audio.voice(room.driver.body.spec.voice,'happy',{sec:.62})
-     lastMood=''
-   }
-   if(e.kind==='call'){discard();aiming=false;if(!tutor||e.index>0)room.visit(null);g.audio.sfx(e.ticket.includes(null)?'static':'bell')}
-   if(e.kind==='receipt'){
-     discard();aiming=false;g.W.useEnd();room.lighting(day)
-     const right=e.outcome==='right'
-     room.driver?.mood(right?'happy':'angry').play(right?'cheer':'facepalm')
-     g.audio.sfx(e.cash?'coin':'bonk')
-     g.audio.voice(room.driver?.body.spec.voice??'man',right?'happy':'angry')
-     if(right)g.fx.burst([0,1.52,-1.55],e.read?'hearts':'stars')
-     if(e.read)g.fx.confetti(null,18)
-     say((e.read?g.t(LINES.wow):g.t(e.reaction))+'  +$'+e.cash,4)
-     g.save.patch({cash:data.cash+e.cash,views:data.views+e.views})
-     if(tutor&&e.index===1){tutor=false;g.save.patch({trained:true})}
-   }
-   if(e.kind==='shift.end'){
-     if(state().passed)g.save.patch({level:Math.max(data.level,Math.min(5,day+1))})
-     g.goto('results')
-   }
-   if(e.kind==='pie'){
-     g.save.patch({views:data.views+e.views})
-     room.driver?.wear('mess',costumes.pie).mood('panic').play('shake')
-     g.hands.gesture('blast');g.audio.sfx('splash')
-     g.fx.burst([0,1.59,-1.61],'splash',{color:'#ffffff'})
-     say(l('Viral! +10 views','Хит! +10 просмотров'))
-   }
-   if(e.line && ['line','amend','return','queue','repeat','gary'].includes(e.kind))say(g.t(LINES[e.line]),2.3)
-   if(e.kind==='packed'){g.audio.sfx('pop');g.fx.burst([.09,1,-.85],'stars',{n:3})}
-   if(e.kind==='pour')flow=g.audio.loop('splash',{every:.39,vol:.15})
-   if(['short','filled','spill','receipt','reset'].includes(e.kind))flow?.stop()
-   if(e.kind==='short')say(l('Keep holding the tap','Удерживай кран'))
-   if(e.kind==='filled')g.audio.sfx('ding')
-   if(e.kind==='spill'){g.audio.sfx('splash');g.fx.shake(.21);say(l('Oops! Still drinkable','Упс! Ещё можно пить'))}
-   if(e.kind==='partial')say(l('One more bag!','Ещё пакет!'))
- })
- shift.tick(g.now)
-}
-function lift(k,tag=k,id=tag+'-'+(++serial),model=k){
- const p=g.props.add({id,tag,parts:food[model],at:room.spots[k].position.toArray(),mat:'food',hold:{scale:.57}})
- g.view.meshOf(p).position.set(...p.pos)
- g.props.give(p)
-}
-function place(zone){
- const id=g.player.held?.id
- if(!id)return
- const p=g.player.held
- g.W.drop()
- g.props.remove(p)
- send('place',{id,zone})
-}
-g.on('*',e=>{
- if(shift && ['grab','drop','throw','use'].includes(e.kind) && e.by==='player')shift.dispatch(e)
-})
-function act(k){
- if(!shift||g.paused)return
- if(k==='options'){g.goto('menu');return}
- g.log('input',k)
- const v=state(), h=v.hand, bag=v.bags?.find(x=>!x.sent)
- if(k==='pie' && v.pie){use(k);return}
- if(v.phase!=='service'||v.flight)return
- const training=tutor && v.index===0
- if(training){
-   const [target]=guide(v,l,true,nozzle,aiming)
-   if(target!==k){tipAt=-10;return}
- }
- if(k==='water'||k==='launcher'){use(k);if(k==='launcher')discard();return}
- if(k==='radio'||k==='bell'){use(k);return}
- if(k==='bin'){
-   g.audio.sfx('shutter');g.fx.flash('#fff3bc',.21)
-   aiming=false
-   if(h)place('bin')
-   else {send('use',{tag:'shutter',on:false});send('use',{tag:'shutter',on:true})}
-   return
- }
- if(k==='lob' && !v.driver){say(l('Wait for the car','Подожди машину'));return}
- if(k==='lob' && h?.bag){aiming=!aiming;return}
- if((k==='window'||k==='catch'||k==='face') && h?.bag && v.driver){
-   if(aiming){
-     const id=h.id, session=shift, p=g.player.held
-     g.W.throwHeld({vel:k==='face'?[-.3,2.52,-5]:[1.47,1.65,-5],from:[0,1.32,-.6]})
-     g.after(.25,()=>{
-       if(g.props.get(id)===p)g.props.remove(p)
-       if(session===shift && state().flight?.id===id){
-         if(k==='face')send('npc.hit',{npc:v.driver,with:id})
-         else send('enter',{zone:'catch',who:id})
-       }
-     })
-   }else{g.hands.gesture('take');use('window');discard()}
-   aiming=false
-   return
- }
- if(k==='bag'){
-   if(!bag.open){use('rack');g.audio.sfx('page');return}
-   if(h?.food)place(bag.id)
-   else if(!h && bag.items.length) lift(k,k,bag.id)
-   return
- }
- if(k==='blender' && v.day<3)return
- if(k==='tap'||k==='blender'){
-   if(k==='blender' && v.jam){
-     send('hit',{targetTag:k});g.hands.on.swing();g.audio.sfx('clack');g.fx.shake(.3);return
-   }
-   if(h?.tag==='cup'&&!h.food&&!v.dock){nozzle=k;place('nozzle');return}
-   if(v.dock && !h){
-     if(v.dock.food)lift(nozzle,'cup',v.dock.id,v.dock.food)
-     else{nozzle=k;g.props.use(k,true)}
-   }
-   return
- }
- if(k==='cup' && v.dock)return
- if(h || !v.menu.includes(k)&&k!=='cup')return
- if(k==='fries'){lift(k,'scoop');use('fryer')}
- else if(room.spots[k])lift(k)
-}
-let finger=null
-ui.addEventListener('pointerdown',e=>{
- if(!e.target.matches('button')||finger!==null)return
- e.preventDefault()
- g.audio.unlock()
- try{ui.setPointerCapture(e.pointerId)}catch{}
- finger=e.pointerId
- act(e.target.id)
-})
-function release(e){
- if(finger!==e.pointerId)return
- finger=null
- g.W.useEnd()
-}
-for(const k of ['pointerup','pointercancel','lostpointercapture'])ui.addEventListener(k,release)
-addEventListener('blur',()=>release({pointerId:finger}))
-document.addEventListener('visibilitychange',()=>{if(document.hidden)release({pointerId:finger})})
-function layout(){
- const [w,h]=g.view.size, wide=w>h
- g.view.fov=wide?63:Math.max(77,2*Math.atan(.34*h/w)*180/Math.PI)
- for(const id of ids){
-   const el=$(id)
-   if(id==='window')continue
-   const p=room.spots[id].position.toArray()
-   p[1]+=ids.indexOf(id)<4?.093:.112
-   const {x,y}=g.view.toScreen(p)
-   const size=Math.min(.245*w,h*(wide?.154:.112))
-   Object.assign(el.style,{left:x+'px',top:y+'px',width:size+'px',height:(id==='tap'||id==='blender'?1.25:1)*size+'px'})
- }
-}
-function put(id,value){
- const el=$(id)
- if(el.textContent!==value)el.textContent=value
-}
-function draw(){
- const v=state()
- layout()
- const active=v.phase==='service'
- const ticket=active?v.ticket:v.rows.at(-1)?.wanted??[]
- const first=tutor&&v.index===0
- put('score','$'+data.cash+'  ▶ '+data.views)
- put('ticket',ticket.map(icon).join(' '))
- $('ticket').hidden=!ticket.length
- $('targets').hidden=!active
- $('pie').hidden=!v.pie
- $('radio').hidden=!ticket.includes(null)
- $('lob').hidden=!v.hand?.bag||first
- $('bell').hidden=!v.needsGary
- $('bin').hidden=!active||first
- put('bin',v.hand?l('Put back','Вернуть'):l('↺ Reset','↺ Сброс'))
- put('lob',aiming?l('Cancel','Отмена'):l('Throw','Бросок'))
- $('water').hidden=!v.driver||!activeGear.includes('water')||first
- $('launcher').hidden=!v.hand?.bag||!activeGear.includes('launcher')||first
- $('meter').hidden=!v.dock||!!v.dock.food
- $('meter').firstChild.style.width=Math.min(100,v.fill*100)+'%'
- $('patience').hidden=!active||v.protected
- $('patience').firstChild.style.width=(v.patience??1)*100+'%'
- $('patience').firstChild.style.background=v.patience<.25?'#ff5257':'#04c990'
- $('face').hidden=$('catch').hidden=!aiming
- $('fries').hidden=v.day<2
- room.spots.fries.visible=v.day>=2
- $('blender').hidden=v.day<3
- $('toast').hidden=g.now>=until
- put('toast',message)
- put('queue',v.queue?'🚗 '+v.queue.map(icon).join(''):'')
- ui.classList.toggle('dark',!!v.dark)
- let target='',hint='',title=''
- if(active){
-   room.update(v,nozzle)
-   const bag=v.bags.find(x=>!x.sent)
-   put('packed',bag.items.map(icon).join(''))
-   const task=TASKS[v.task]
-   title=(v.index+1)+'/6 · '+g.t(task.title)
-   const training=tutor && v.index<=1
-   ;[target,hint]=guide(v,l,training,nozzle,aiming)
-   if(!training && !hint)hint=g.t(task.desc)
-   if(!training && v.task==='fly' && v.driver && v.hand?.bag && !aiming){
-     target='lob';hint=g.t(task.desc)
-   }
-   if(v.driver&&v.mood!==lastMood){
-     lastMood=v.mood
-     room.driver.mood(lastMood==='calm'?'happy':lastMood==='worried'?'suspicious':'angry')
-   }
-   if(v.jam && !training && !target){target='blender';hint=l('Hit pink ×','Стукни розовый ×')+v.jam}
- }else{
-   room.animate()
-   room.spots.blender.visible=v.day>=3
-   put('packed','')
-   const row=v.rows.at(-1)
-   title=g.t(SHIFTS[v.day-1].name)
-   if(!row)hint=l('Window opening…','Окно открывается…')
-   else if(v.phase==='mop')hint=l('🧹 Employee of the month','🧹 Работник месяца')
-   else if(row.outcome==='timeout')hint=g.t(LINES.timeout)
-   else if(row.outcome==='right')hint=v.pie?l('Free prank · keep your tip!','Розыгрыш без потери чаевых!'):l('Next car…','Следующая машина…')
-   else hint=g.t(CAST[row.driver][row.outcome==='hit'?'hit':'wrong'])
- }
- put('job',title)
- put('hint',hint)
- ui.classList.toggle('training',first)
- ui.dataset.phase=v.phase
- ui.dataset.guest=v.driver??''
- if(tip!==hint+target){tip=hint+target;tipAt=g.now}
- const strong=g.now-tipAt>=6
- ui.classList.toggle('strong',strong)
- const el=$(target)
- const arrow=$('pointer')
- arrow.hidden=!el || el.hidden
- if(!arrow.hidden){
-   arrow.style.left=el.offsetLeft+'px'
-   arrow.style.top=(el.offsetTop-(target==='window'?0:el.offsetHeight*.26))+'px'
-   if(el.parentElement.id==='bar'){
-     arrow.style.left=($('bar').offsetLeft-$('bar').offsetWidth/2+el.offsetLeft+el.offsetWidth/2)+'px'
-     arrow.style.top=$('bar').offsetTop+'px'
-   }
- }
- for(const id of ids)$(id).classList.toggle('focus',id===target)
-}
-g.onStep(()=>shift?.tick(g.now))
-g.onFrame(()=>{if(shift)draw()})
-const controls={Digit1:'burger',Digit2:'donut',Digit3:'kids',Digit4:'fries',KeyC:'cup',KeyR:'tap',KeyS:'blender',KeyE:'bag',KeyF:'lob',Enter:'window',KeyQ:'bell',KeyP:'pie',KeyB:'radio',KeyX:'bin'}
-addEventListener('keydown',e=>{if(!e.repeat&&controls[e.code])act(controls[e.code])})
-addEventListener('keyup',e=>{if(['tap','blender'].includes(controls[e.code]))g.W.useEnd()})
-const route=menus(g,{l,start,state,root})
-start(1,0,false,!data.trained)
-await g.start()
-route()
-ready=true
+/* «Играет игрок, а не игра» — один флаг серии. GO — в скольких первых делах кнопка сама ведёт («Go»); потом ходит игрок (тап по метке ведёт всегда), а «Go» вернётся, если IDLE секунд без дела. AIM — с какого дела камера сама не доводится: на место дела надо посмотреть. */
+export const PLAYER = { on: true, GO: 3, IDLE: 6, AIM: 3 };
+const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('./moo.css', import.meta.url).href });
+const g = await createGame({
+  id: 'i-am-drive-thru-2', hook: 'I_AM_DRIVE_THRU', title: { en: 'I Am Drive-Thru', ru: 'Я — окошко' }, seed: 11, settle: 0.8, save: { ch1: null, ch: 1 },
+  theme: { palette: {}, sky: ['#0b0c22', '#3a2350'], fog: { near: 24, far: 74, color: '#241a3c' }, grade: READY ? { vignette: 0.28 } : { bloom: 0.42, knee: 1, vignette: 0.24, contrast: 1.05, sat: 1.06 }, hud: { ink: '#3a1420', accent: '#d8323f', good: '#1f7a55', paper: '#fffaf0', soft: '#8a5a5a', bad: '#b3341f', round: 12 }, light: { hemi: { sky: '#8a86c8', ground: '#5a3a3c', power: 0.62 }, sun: { color: '#8fa4ff', power: 0.35, dir: [-0.5, 0.7, -0.5] } } },
+  player: { at: START.at, yaw: START.yaw, eye: 1.58, radius: 0.24, speed: 3.1, jump: 0.3, reach: 2.3, strength: 5, climb: 0.2, arms: 'work', quickTurn: true },
+  buttons: ['grab'],
+  text: { ru: { Grab: 'Взять', Throw: 'Бросить', Put: 'Поставить', Use: 'Нажать', Go: 'Идти' } },
+});
+document.head.append(css); document.documentElement.classList.add('wide');
+const { player: P, W } = g, ru = g.lang === 'ru', L = (x) => (Array.isArray(x) ? x[ru ? 1 : 0] : x ?? ''), root = g.hud.root, flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+const [GLOVES] = await Promise.all([fetch('assets/models/hands.json').then((r) => r.json()), g.npc.clips('assets/anims/base').then(() => Promise.all(['gary', 'crew'].map((n) => g.npc.load('assets/people/' + n))))]), dress = () => g.hands.set(GLOVES); dress();      // перчатки и полосатый рукав — модель цеха
+const boss = createBoss({ emit: (k, d) => g.emit('boss.' + k, d) }), T = createGesture({ g, L }), C = await CH1.create({ g, L, save: g.save.data[CH1.KEY] ?? {}, gest: T, boss }), { D, X } = C, S = D.state; C.dress = dress; { const f = g.view.front.userData; f.hemi.color.set('#ffe9d0'); f.hemi.groundColor.set('#a06a5a'); f.hemi.intensity = 1.7; f.sun.color.set('#ffd0a0'); f.sun.intensity = 1.5; f.sun.position.set(-0.6, 1, 0.2); }
+const gary = createGary({ g, boss, L, talk: C.talk, X, C, D, headOf: (n) => C.N.joint(n, 'Head', 0.1) }), cow = createCow({ g, L, gest: T, X, C, D, boss }); C.cow = cow.run; C.calm = () => { T.stop(); g.hook?.go?.stop?.(); };
+const press = () => { if (boss.press()) { g.fx.buzz(20); return true; } return false; }, screen = createScreen({ g, D, X, T, boss, L, press }), alarm = { busy: () => boss.on(), film: 0 };
+const way = createWay({ g }), scene = () => X.freeze || cow.on || C.F?.on, go = createGo({ g, way, busy: () => boss.on() || !!T.on || scene() }), say = createSay({ g, alarm }), sound = createSound({ g, boss, C }); const F = C.F = createFinale({ g, C, D, X, L, screen, sound, boss, gary });
+const TU = createTutorial({ g, D, X, C, T, boss, way, screen, L });
+
+// ---------- главная кнопка одна: LOOK BUSY! → жест → дело под рукой → поза на ролик → бросить → вещь → идти к делу ----------
+const main0 = W.main, will0 = W.mainWill; let play = 0, playAt = -99; const played = () => play >= 2 && g.now - playAt < 12; for (const k of ['deed.step', 'deed.done']) g.on(k, () => { play = 0; });      // два баловства мимо дела — кнопка снова ведёт к делу
+const what = () => { if (F.wave) return 'wave'; if (!P.enabled) return null; if (boss.hot()) return 'busy'; if (T.on) return 'gest'; if (boss.on()) return null; if (X.posing) return 'pose'; const s = X.look(); if (s) return 'deed'; const far = way.goal && flat(way.goal, P.pos) > 1.2; if (P.held) { const o = X.guide(); return far && o.to && C.home.has(P.held.id) && X.carrying() && leads() ? 'go' : X.carrying() && far ? null : 'put'; } const w = will0(), a = P.aim; if (w && !(far && played()) && a?.kind !== 'npc' && !root.classList.contains('lesson')) return 'kit'; return way.goal && far && leads() ? 'go' : w && a?.kind !== 'npc' ? 'kit' : null; };
+let busyAt = 0; for (const k of ['deed.step', 'deed.done', 'scene.end', 'guest.here', 'boss.gone', 'gest.start', 'grab', 'throw', 'go.start']) g.on(k, () => { busyAt = g.now; }); const leads = () => !PLAYER.on || S.done.size < PLAYER.GO || g.now - busyAt > PLAYER.IDLE; X.aims = () => PLAYER.on && S.done.size >= PLAYER.AIM && !leads();      // постоял без дела — кнопка снова ведёт и взгляд доводит
+X.carrying = () => { const m = D.main()?.id; return P.held && { karen: 'card', dog: 'bone', cop: 'rod' }[m] === P.held.id; };
+let now = null, at = -1; const look = () => { if (at !== g.now) { at = g.now; now = what(); } return now; };
+W.mainWill = () => { const w = look(); return w === 'kit' ? will0() : w === 'put' ? 'drop' : w ? 'use' : null; };
+W.main = () => { at = -1; const w = look(); T.press(); if (!w) return null; if (w === 'busy') return press() && 'use'; if (w === 'gest') return 'use'; if (w === 'deed') return X.act(X.look()) && 'use'; if (w === 'wave') { F.hello(); return 'use'; } if (w === 'pose') { X.poses = (X.poses ?? 0) + 1; g.hands.gesture(['cheer', 'thumbs', 'wave', 'roar'][X.poses % 4]); for (const q of [-0.6, 0.6]) { const e = W.eye(), f = W.dir(); g.fx.burst([e[0] + f[0] * 0.8 - f[2] * q, e[1] + 0.3, e[2] + f[2] * 0.8 + f[0] * q], 'hearts', { n: 3 }); } S.likes += 500; return 'use'; } if (w === 'put') { const p = P.held; W.throwHeld(); play = g.now - playAt > 12 ? 1 : play + 1; playAt = g.now; if (p) g.after(0.7, () => toyed(p)); return 'throw'; } if (w === 'go') { go.way(); return 'use'; } return main0(); };
+/** Баловство: бросил что-то в окно — клиент отвечает, а первый раз это ещё и процент. */
+const toyed = (p) => { if (!W.props.includes(p) || p.pos[2] > -0.1) return; C.romp(1.5, p); const id = C.street.here(); if (id && !X.hold) C.N.say(id, [['HEY! …Do it again.', 'ЭЙ! …Ещё раз.'], ['I did NOT order that!', 'Я это НЕ заказывал!'], ['Free stuff!', 'Бесплатно!']][play % 3], 1.6); };
+go.ready = (q) => { const s = X.look(); return !!s && flat(s.at, q) < 1; }; go.look = () => { const s = X.look(); if (!s) return false; X.face(s.face ?? s.at); return true; }; go.room = () => 1.25;
+let down = false, kept = null; g.on('button', (e) => { if (e.id !== 'grab') return; down = e.down; if (!e.down) { kept = null; T.release(); } });
+const face = g.input.face, FACE = { busy: { icon: ICON.mop, label: ['LOOK BUSY!', 'ВИД!'] }, pose: { icon: ICON.pose, label: ['Pose!', 'Поза!'] }, wave: { icon: ICON.pose, label: ['Wave!', 'Махать!'] }, go: { icon: ICON.walk, label: ['Go', 'Идти'] }, put: { icon: 'throw', label: ['Throw', 'Бросить'] } };
+g.input.face = (id, o) => { if (id !== 'grab') return face(id, o); const w = look(); if (down && kept && w !== 'gest') return face(id, kept); let f; if (!w) f = { ...o, hidden: true }; else if (w === 'gest') f = { ...o, icon: T.on.kind === 'flick' ? 'throw' : 'use', label: L(T.label()), dim: false, hidden: false }; else if (w === 'deed') f = { ...o, icon: X.now.icon, label: L(X.now.label), dim: false, hidden: false }; else if (FACE[w]) f = { ...o, icon: FACE[w].icon, label: L(FACE[w].label), dim: false, hidden: false }; else f = { ...o, hidden: false }; if (down) kept = f; return face(id, f); };      // что было на кнопке в миг нажатия, то на ней и стоит, пока палец не отпущен
+const grab0 = W.grab; W.grab = (p) => (!X.mine && p && (T.on || X.instead(p)) ? true : grab0(p)); const act = X.act; X.act = (s) => { X.mine = true; try { return act(s); } finally { X.mine = false; } };
+g.on('grab', () => { if (!X.mine) { play = g.now - playAt > 12 ? 1 : play + 1; playAt = g.now; } });
+
+// ---------- погром: серия, реакция, процент ----------
+const chain0 = createChain(); let oops = 0, grown = 0; C.romp = (k = 1, o = {}) => { if (root.classList.contains('lesson') || F.on || cow.on) return; const [chain, pays] = chain0.hit(o, g.now); if (!pays) return; D.romp(k); if (chain === grown) return; grown = chain; screen.combo(chain); if (chain % 4 === 0) { const id = C.street.here(); if (id && !X.hold && !T.on) { C.N.say(id, [['HA! Do MORE!', 'ХА! ЕЩЁ!'], ['Best. Service. EVER.', 'Лучший. Сервис. В МИРЕ.'], ['MY TURN! MY TURN!', 'МОЯ ОЧЕРЕДЬ!'], ['Is this a restaurant or a CIRCUS?', 'Это ресторан или ЦИРК?']][oops++ % 4], 1.9, { loud: chain > 7 }); C.N.all[id].jolt = 1; C.N.all[id].n?.mood('happy', 2).play('laugh', 1.6); } } if (chain === 6) boss.noise('any'); };
+g.on('break', (e) => { if (e.by === 'player') C.romp(2, e); }); g.on('land', (e) => { if (e.by === 'player' && e.bounce === 0 && e.speed > 2.4 && e.id !== 'player' && !T.on && !X.hold) C.romp(e.speed > 6 ? 1.3 : 0.8, e); }); g.on('npc.hit', (e) => { if (e.by === 'player' || e.with) C.romp(1.5, e); });
+
+// ---------- такт и кадр ----------
+g.onStep((dt, t) => { const hold = !!T.on || !!X.hold || !!F.on || cow.on || X.freeze && !g.tutor?.active; if (!boss.off) boss.tick(dt, hold); go.step(dt, t); X.step(dt); T.step(dt); gary.step(dt); cow.step(dt); F.step(dt); });
+let G = { id: null, text: null }; const ui = (dt, t) => { G = X.guide(); const hide = g.hud.opened || scene() || !!T.on || boss.on() || !!X.hold; way.set(hide || root.classList.contains('lesson') ? null : G.to, { glow: hide ? [] : G.glow ?? [] }); way.close = !!X.now; way.frame(dt, t, hide); X.frame(dt, t); screen.frame(G); sound.frame(t); }; g.onFrame(ui);
+
+// ---------- хранение ----------
+const keep = () => g.save.patch({ [C.key]: D.save(), ch: 1 }); for (const k of ['deed.step', 'deed.done', 'deed.clip', 'viral', 'strike', 'won']) g.on(k, () => queueMicrotask(keep));
+g.on('final.ready', () => { D.pick(null); g.after(4, () => { if (!C.F.on) say.tell(L(['The shake machine is making a noise…', 'Коктейльный аппарат подаёт голос…']), L(['Broken since 2019. Until tonight', 'Сломан с 2019 года. До сегодня']), { rank: 'deed', sec: 4 }); }); }); g.on('cow.back', () => say.tell(L(['Back to work. You were a great cow', 'Снова за работу. Корова вышла отличная']), '', { rank: 'deed', sec: 3 }));
+g.on('boss.fooled', () => { if (S.school >= 2) D.toy('fooled'); });
+
+// ---------- читы и ссылки ----------
+const skip = () => { if (g.tutor?.active) g.tutor.skip(); T.stop(); boss.reset(); X.freeze = false; if (S.school < 2) S.school = 2; P.enabled = true; };
+const cheats = g.cheats({
+  go: () => CH1.places().map((p) => ({ ...p, done: S.done.has(p.id) })),
+  onGo(id) { skip(); const to = CH1.SPOTS[id]; if (to) return P.teleport(to.at, to.yaw ?? 0); if (id === D.final.id) { D.unlock(true); D.pick(D.final.id); P.teleport([0.35, 0, 1.6], -90); return; } if (S.done.has(id)) { S.done.delete(id); S.parts.delete(id); S.clips.delete(id); } D.pick(id); if (C.whoOf(id)) { X.hold = null; if (C.N.ready(C.whoOf(id))) C.street.call(C.whoOf(id)); } const q = X.guide().to ?? START.at, far = flat(q, [0, 0, 1]) > 2.2; P.teleport(far ? CH1.SPOTS[id === 'dog' ? 'cooler' : id === 'karen' ? 'office' : 'kitchen'].at : START.at, far ? 90 : 0); },
+  onUnlock(on) { D.unlock(on); }, onNofail(on) { boss.nofail = on; },
+  extra: [{ id: 'viral10', label: { en: 'Viral +10%', ru: 'Слава +10 %' }, on: () => D.set(Math.min(94, S.v + 10)) }, { id: 'final', label: { en: 'Open the finale', ru: 'Открыть финал' }, on: () => { D.unlock(true); D.pick(D.final.id); } }, { id: 'gary', label: { en: 'Call Gary', ru: 'Позвать Гэри' }, on: () => { boss.rest = 0; boss.noise('any', { force: true, soon: 0.3 }); } }, { id: 'cow', label: { en: 'Wear the cow', ru: 'Надеть корову' }, on: () => cow.run() }, { id: 'nogary', label: { en: 'Gary sleeps', ru: 'Гэри спит' }, on: () => { boss.off = !boss.off; } }, { id: 'wipe', label: { en: 'Start over', ru: 'Начать заново' }, on: () => F.again() }],
+});
+createStall({ g, wait: () => false, keep }); createLead({ g, way, go, busy: () => boss.on() || scene() || !!T.on || !say.free('tip') });
+const title = () => { const e = Object.assign(document.createElement('div'), { className: 'title', innerHTML: `<b>${L(['NIGHT SHIFT. WINDOW 1.', 'НОЧНАЯ СМЕНА. ОКНО 1.'])}</b><span>${L(['You are the new guy', 'Ты здесь новенький'])}</span>` }); root.append(e); setTimeout(() => e.classList.add('off'), 1500); setTimeout(() => e.remove(), 2100); };
+g.on('tutor.start', () => { TU.begin(); title(); });
+await g.start(); Object.assign(g.hook, { core: D, D, X, C, T, boss, gary, cow, way, go, say, sound, screen, finale: F, tutor: TU, cheats, g, will: look, GARY, ui: () => { at = -1; ui(0.016, g.now); } });
+if (g.tutor?.active) { TU.begin(); title(); }

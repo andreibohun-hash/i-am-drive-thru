@@ -1,0 +1,86 @@
+/* kit/rooms.js — комнаты за стеной не рисуются. Из точек по полу каждой комнаты во все стороны пускаются лучи: через какие комнаты луч прошёл, те и видно — и в какой стороне.
+   Комната рисуется, если хоть один такой луч попадает в кадр, а в ней — только то, что стоит на клетках пола, над которыми прошёл хоть один луч: из-за косяка видно не всю комнату.
+   Считается один раз и понемногу, пока идёт игра; не посчитано — видно всё. Закрытая дверь тоже стена; и неподвижная вещь с wall: true — заколоченный проём, штора, — пока не убрали. Ошибается только в сторону лишнего. */
+import { qInv, qRot, sub } from './math.js';
+
+export const ROOMS = { STEP: 0.9, OPEN: 500, AZ: 96, PITCH: [-48, -26, -9, 7, 24, 46], EYE: [1.45, 2.6], FAR: 26, MS: 1.2, LINGER: 0.25, SLACK: 0.24, CELL: 1, WIDE: 0.6, GAP: 0.6, HOLE: 1, JAMB: 5 };      // м между точками; комната больше этого, м², — улица; лучей по кругу и их наклоны; высота глаз; даль; миллисекунд на кадр; секунд, пока скрытая ещё рисуется; запас по краям кадра, рад; клетка пола и запас вокруг вещи, м; ближе этого к комнате — ещё не улица, а стена и её проём; клетка, на которые делятся окна и двери, если смотреть с улицы; ближе этого у закрытой двери рисуется косяк с той стороны
+const DIRS = ROOMS.PITCH.flatMap((p, j) => Array.from({ length: ROOMS.AZ }, (_, i) => { const a = (i + j / ROOMS.PITCH.length) / ROOMS.AZ * Math.PI * 2, e = p * Math.PI / 180; return [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e)]; }));
+
+export function createRooms({ W, clock = () => performance.now() }) {
+  const plans = new Map(), R = { on: true, plans, open: (r) => open(r) }, grids = new WeakMap();
+  /** Двор, улица, крыша: оттуда видно всё, а сама она в кадре, если луч вышел в окно. */
+  const open = (r) => (r.box[1][0] - r.box[0][0]) * (r.box[1][2] - r.box[0][2]) > ROOMS.OPEN;
+  /** Пол комнаты в клетку: маска — по биту на клетку. */
+  const gridOf = (r) => { let g = grids.get(r); if (g) return g; const [a, b] = r.box, n = [0, 2].map((k) => open(r) ? 1 : Math.max(1, Math.ceil((b[k] - a[k]) / ROOMS.CELL - 0.01))); grids.set(r, g = { at: [a[0], a[2]], n, d: [(b[0] - a[0]) / n[0], (b[2] - a[2]) / n[1]], w: (n[0] * n[1] + 31) >> 5 }); return g; }, cell = (g, k, v) => Math.max(0, Math.min(g.n[k] - 1, Math.floor((v - g.at[k]) / g.d[k])));
+  /** Клетки под коробкой lo–hi с запасом; что стоит за краем комнаты (в стене, в проёме) — на крайних. */
+  R.cells = (r, lo, hi, e = ROOMS.WIDE) => { const g = gridOf(r), m = new Uint32Array(g.w); for (let i = cell(g, 0, lo[0] - e), I = cell(g, 0, hi[0] + e); i <= I; i++) for (let j = cell(g, 1, lo[2] - e), J = cell(g, 1, hi[2] + e); j <= J; j++) { const q = i * g.n[1] + j; m[q >> 5] |= 1 << (q & 31); } return m; };
+  R.meet = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] & b[i]) return true; return false; };
+  /** Глухая ли оболочка: стена, пол, потолок. Мебель, перила, ёлка и стекло взгляду не помеха. Своё слово — see у узла col_: true — насквозь, false — глухая. */
+  const wall = (s, tops) => { if (s.see !== undefined) return !s.see; if (/glass|window|rail|baluster|banister|fence|grille|lattice/.test(s.id) || s.mat === 'glass') return false; if (!s.span) return true; const [x, y, z] = s.span; const slab = Math.max(x, z) >= 0.7 && Math.min(x, z) <= 0.6, roof = tops.some((t) => Math.abs(t - s.top) < 0.4); return slab && (y >= 1.9 || y >= 0.25 && roof) || y >= 1.9 && roof && Math.min(x, z) <= 0.3 || y <= 0.5 && Math.min(x, z) >= 1; };
+  /** Двор обносит дом своей глухой стеной — без окон, чтобы в неё упираться. Когда дом рядом, взгляду она не помеха: у дома стены свои. */
+  const facade = (shells, rooms) => { const homes = new Set(rooms.map((r) => r.pl?.id)); return shells.filter((s) => s.place && s.box && !homes.has(s.place) && rooms.some((r) => s.box.every(([lo, hi], k) => hi > r.box[0][k] - ROOMS.GAP && lo < r.box[1][k] + ROOMS.GAP))); };
+  const glassy = (p) => p.model.glass || p.model.glb && p.model.prims.some(({ mat }) => p.model.glb.materials[mat]?.alphaMode === 'BLEND');
+  // P — одно место или общий дом из нескольких (view.house): { lit: { rooms }, shells, doors, gone — оболочки, которых в этом доме нет }
+  function planOf(P) {      // P.panes() — стёкла: сквозь стену там, где в ней окно, видно, даже если оболочка глухая
+    let L = plans.get(P); if (L) return L; const rooms = [...P.lit.rooms.values()].filter((r) => r.box).sort((a, b) => open(a) - open(b)), S = ROOMS.STEP; plans.set(P, L = { rooms, pts: [], doors: [], holes: new Map(), ports: new Map(), panes: [], thru: new Map(), skip: null, next: 0 }); if (rooms.length < 2) return L;
+    L.panes = (P.panes?.() ?? []).map(([a, b]) => { const k = b[0] - a[0] < b[2] - a[2] ? 0 : 2; return { k, c: (a[k] + b[k]) / 2, a, b }; }); const tops = rooms.map((r) => r.box[1][1]); L.wild = rooms.map(open); L.skip = new Set([...P.shells.filter((s) => !wall(s, tops)), ...P.gone ?? [], ...facade(P.shells, rooms.filter((r) => !open(r)))]);
+    for (const p of [...Object.values(P.doors ?? {}), ...W.props.filter((p) => p.spec.wall && p.fixed)].sort((a, b) => b.size - a.size)) if (L.doors.length < 30 && (p.spec.wall || p.size > 1.2 && !glassy(p))) { const b = p.model.box, q = p.base.q, c = qRot(q, b.c).map((v, i) => v + p.base.pos[i]); L.doors.push({ p, c, qi: qInv(q), h: b.h.map((v) => v + 0.06) }); }
+    rooms.forEach((r, ri) => { if (L.wild[ri]) return; const [a, b] = r.box, n = [0, 2].map((k) => Math.max(1, Math.round((b[k] - a[k]) / S))); const high = []; for (let y = 4.2; y < b[1] - a[1] - 0.4; y += 1.5) high.push(y); for (const y of [...ROOMS.EYE, ...high]) { if (a[1] + y > b[1] - 0.2) continue; for (let i = 0; i < n[0]; i++) for (let j = 0; j < n[1]; j++) { const at = [a[0] + (i + 0.5) * (b[0] - a[0]) / n[0], a[1] + y, a[2] + (j + 0.5) * (b[2] - a[2]) / n[1]]; if (y > 4 && W.ray(at, [at[0], at[1] - 2.2, at[2]], { onlyStatic: true }).clear) continue; L.pts.push({ r: ri, at, i: 0, see: null, out: new Map() }); } } });      // выше человека — только там, где есть на чём стоять: балкон, лестница
+    return L;
+  }
+  const within = (r, p, e = 0) => { const [a, b] = r.box; return p[0] > a[0] - e && p[0] < b[0] + e && p[1] > a[1] - e && p[1] < b[1] + e && p[2] > a[2] - e && p[2] < b[2] + e; };
+  // через какие закрытые двери прошёл луч: биты
+  const gates = (L, o, d, far) => { let m = 0; L.doors.forEach((g, k) => { const a = qRot(g.qi, sub(o, g.c)), v = qRot(g.qi, d); let t0 = 0, t1 = far; for (let i = 0; i < 3; i++) { if (Math.abs(v[i]) < 1e-9) { if (Math.abs(a[i]) > g.h[i]) return; continue; } let p = (-g.h[i] - a[i]) / v[i], q = (g.h[i] - a[i]) / v[i]; if (p > q) [p, q] = [q, p]; t0 = Math.max(t0, p); t1 = Math.min(t1, q); if (t0 > t1) return; } (L.hits ??= []).push([k, t0]); m |= 1 << k; }); return m; };
+  // отрезок луча внутри коробки: [где вошёл, где вышел] или null
+  const span = ([a, b], o, d, far, e) => { let t0 = 0, t1 = far; for (let i = 0; i < 3; i++) { if (Math.abs(d[i]) < 1e-9) { if (o[i] < a[i] - e || o[i] > b[i] + e) return null; continue; } let p = (a[i] - e - o[i]) / d[i], q = (b[i] + e - o[i]) / d[i]; if (p > q) [p, q] = [q, p]; t0 = Math.max(t0, p); t1 = Math.min(t1, q); if (t0 >= t1) return null; } return [t0, t1]; };
+  /** Что луч из точки pt прошёл до преграды: клетки чужих комнат — точке, а если вышел на улицу — ещё и окну, через которое вышел. */
+  function trace(L, pt, d, far, by, row, bit) {
+    const end = far - 0.02, legs = [], near = [], was = []; L.rooms.forEach((r, i) => { if (L.wild[i]) return; const n = span(r.box, pt.at, d, end, ROOMS.GAP), s = n && span(r.box, pt.at, d, end, i === pt.r ? 0.08 : 0); if (n) near.push(n); if (s && s[1] - s[0] > 0.01) legs.push([s[0], s[1], i]); }); legs.sort((a, b) => a[0] - b[0]); near.sort((a, b) => a[0] - b[0]); let free = 0; for (const n of near) { if (n[0] > free + 0.05) break; free = Math.max(free, n[1]); }
+    const note = (i, m, from, to) => { const key = i * 0x40000000 + m; let q = pt.out.get(key); if (!q) pt.out.set(key, q = { i, m, rows: new Uint32Array(ROOMS.PITCH.length), cells: new Uint32Array(gridOf(L.rooms[i]).w) }); q.rows[row] |= bit; if (L.wild[i]) q.cells[0] = 1; else mark(q.cells, L.rooms[i], from, to); };
+    const mark = (cells, r, from, to) => { const g = gridOf(r); for (let t = from; ; t += 0.3) { const s = Math.min(t, to), q = cell(g, 0, pt.at[0] + d[0] * s) * g.n[1] + cell(g, 1, pt.at[2] + d[2] * s); cells[q >> 5] |= 1 << (q & 31); if (t >= to) return; } }, gate = (t) => { let m = 0; for (const [k, at] of by) if (at < t) m |= 1 << k; return m; };
+    const out = (t, from, to) => { const m = gate(from), at = (from + to) / 2, p = pt.at.map((v, k) => v + d[k] * at); L.rooms.forEach((r, i) => { if (L.wild[i] && within(r, p)) note(i, m, 0, 0); }); if (!was.length) return; const e = pt.at.map((v, k) => Math.floor((v + d[k] * t) / ROOMS.HOLE)), key = e.join() + '|' + (Math.atan2(d[2], d[0]) / Math.PI * 4 + 8 & 7) + '|' + m; let h = L.holes.get(key); if (!h) L.holes.set(key, h = { at: e.map((v) => (v + 0.5) * ROOMS.HOLE), dir: ((Math.atan2(d[2], d[0]) / Math.PI * 4 + 8 & 7) + 0.5) * Math.PI / 4, lo: 9, hi: -9, m, rooms: new Map() }); const up = Math.asin(d[1]); h.lo = Math.min(h.lo, up); h.hi = Math.max(h.hi, up); for (const [a, b, i] of was) { let c = h.rooms.get(i); if (!c) h.rooms.set(i, c = new Uint32Array(gridOf(L.rooms[i]).w)); mark(c, L.rooms[i], a, b); } };
+    let at = 0, gone = false; for (const leg of legs) { if (!gone && leg[0] > free) { out(at, free, leg[0]); gone = true; } if (leg[2] !== pt.r) { let a = leg[0]; for (const [, t] of by) if (t > a && t < leg[1]) { note(leg[2], gate(a + 1e-6), a, t); a = t; } note(leg[2], gate(a + 1e-6), a, leg[1]); } if (!gone) was.push(leg); at = Math.max(at, leg[1]); } if (!gone && end > free + 0.05) out(at, free, end);
+  }
+  // что луч задел первым; стена, в которой на его пути стекло, не в счёт
+  const beside = (L, o, d, t) => L.panes.some(({ k, c, a, b }) => { if (Math.abs(o[k] + d[k] * t - c) > 0.3) return false; const s = (c - o[k]) / d[k]; if (!(s > 0)) return false; for (let i = 0; i < 3; i++) if (i !== k) { const v = o[i] + d[i] * s; if (v < a[i] || v > b[i]) return false; } return true; });
+  const look = (L, o, d) => { const to = o.map((v, k) => v + d[k] * ROOMS.FAR); let ignore = L.skip, key = ''; for (let n = 0; ; n++) { const h = W.ray(o, to, { onlyStatic: true, ignore }); if (h.clear) return ROOMS.FAR; const t = Math.hypot(...sub(h.pos, o)); if (n > 3 || !h.by || !beside(L, o, d, t)) return t; key += '|' + h.by.id; let s = L.thru.get(key); if (!s) L.thru.set(key, s = new Set(ignore).add(h.by.id)); ignore = s; } };
+  function cast(L, pt, until) {
+    while (pt.i < DIRS.length) {
+      const row = pt.i / ROOMS.AZ | 0, bit = 1 << ((pt.i % ROOMS.AZ + row / ROOMS.PITCH.length) / ROOMS.AZ * 32 & 31), d = DIRS[pt.i++], far = look(L, pt.at, d); L.hits = null; gates(L, pt.at, d, far); const by = L.hits?.sort((a, b) => a[1] - b[1]) ?? [];
+      trace(L, pt, d, far, by, row, bit);
+      if ((pt.i & 7) === 0 && clock() > until) return false;
+    }
+    pt.see = [...pt.out.values()]; pt.out = null; return true;
+  }
+  /** Комнаты, которые видно из точки p, — множество записей; у него cells: комната → видимые клетки её пола (нет записи — видна вся); null — неизвестно: рисовать всё. cam — { dir, v, h }: взгляд и половины угла кадра в радианах; без него — во все стороны. */
+  R.from = (P, p, cam = null) => {
+    const rows = ROOMS.PITCH.map(() => 0xffffffff); if (cam) { const az = Math.atan2(cam.dir[2], cam.dir[0]), up = Math.asin(Math.max(-1, Math.min(1, cam.dir[1]))), H = Math.min(Math.PI, cam.h / Math.max(0.25, Math.cos(up)) + ROOMS.SLACK), V = cam.v * 1.2 + ROOMS.SLACK; let bits = 0; for (let i = 0; i < 32; i++) { const a = (i + 0.5) / 32 * Math.PI * 2 - az, d = Math.abs(Math.atan2(Math.sin(a), Math.cos(a))); if (d < H + Math.PI / 32) bits |= 1 << i; } ROOMS.PITCH.forEach((q, j) => { rows[j] = Math.abs(q * Math.PI / 180 - up) < V ? bits : 0; }); }
+    const L = planOf(P); if (L.rooms.length < 2) return null; const own = L.rooms.map((r, i) => i).filter((i) => !L.wild[i] && within(L.rooms[i], p, 0.2)), opened = L.doors.reduce((m, g, i) => m | (g.p.k > 0.01 || g.p.on || g.p.state !== 'free' ? 1 << i : 0), 0); if (!own.length) return outside(P, L, p, cam, opened); const out = new Set(own.map((i) => L.rooms[i])), S = ROOMS.STEP * 1.25, cells = out.cells = new Map(); out.own = new Set(out); let some = false;
+    for (const pt of L.pts) { if (!own.includes(pt.r) || Math.abs(pt.at[0] - p[0]) > S || Math.abs(pt.at[2] - p[2]) > S || Math.abs(pt.at[1] - p[1]) > 1.6) continue; some = true; if (!pt.see) { L.want = pt; return null; } for (const s of pt.see) if ((s.m & ~opened) === 0) { const r = L.rooms[s.i]; if (s.rows.some((b, j) => b & rows[j])) out.add(r); if (own.includes(s.i)) continue; const c = cells.get(r); if (!c) cells.set(r, Uint32Array.from(s.cells)); else for (let k = 0; k < c.length; k++) c[k] |= s.cells[k]; } }
+    if (!some) return null;
+    // дверь на виду — виден и косяк с той стороны, а он — кусок стен соседней комнаты: jamb — комната → клетки, где от неё нужны одни стены
+    const jamb = out.jamb = new Map(); for (const g of L.doors) { g.sides ??= L.rooms.filter((r, i) => !L.wild[i] && within(r, g.c, 0.35)); if (g.sides.length < 2 || !g.sides.some((r) => out.has(r)) || Math.hypot(...sub(g.c, p)) > ROOMS.JAMB) continue; if (cam) { const v = sub(g.c, p), n = Math.hypot(...v), w = Math.hypot(...g.h); if (n > w && Math.acos(Math.max(-1, Math.min(1, (v[0] * cam.dir[0] + v[1] * cam.dir[1] + v[2] * cam.dir[2]) / n))) > Math.hypot(cam.v, cam.h) + Math.asin(w / n)) continue; } const e = Math.max(g.h[0], g.h[2]); for (const r of g.sides) if (!out.own.has(r)) { const m = R.cells(r, g.c.map((q) => q - e), g.c.map((q) => q + e), 0.1), c = jamb.get(r); if (!c) jamb.set(r, m); else for (let k = 0; k < c.length; k++) c[k] |= m[k]; } }
+    if (R.done(P) && [...out].some((r) => open(r))) out.air = portsOf(L, [...out], opened, p); return out;
+  };
+  /** Окна и открытые двери этих комнат наружу: из дома двор виден только сквозь них. → { key, at, holes: [x, y, z, …] } — at: точка, откуда смотрим, с точностью до четверти метра. */
+  const portsOf = (L, list, opened, p) => { const mine = list.map((r) => L.rooms.indexOf(r)).filter((i) => !L.wild[i]).sort((a, b) => a - b), key = mine.join() + '|' + opened; let q = L.ports.get(key); if (!q) { const cells = new Map(); for (const h of L.holes.values()) if (!(h.m & ~opened) && mine.some((i) => h.rooms.has(i))) cells.set(h.at.join(), h.at); if (L.ports.size > 200) L.ports.clear(); L.ports.set(key, q = new Float32Array([...cells.values()].flat())); } const at = p.map((v) => (Math.floor(v * 4) + 0.5) / 4); return { key: key + '|' + at.join(), at, holes: q }; };
+  /** Попадает ли шар (середина, радиус) хоть в одно из окон air, если смотреть из дома. */
+  R.through = ({ at, holes }, x, y, z, r) => {
+    r += 0.25; const bx = x - at[0], by = y - at[1], bz = z - at[2], nb = Math.hypot(bx, by, bz); if (nb <= r) return true; const sb = r / nb, cb = Math.sqrt(1 - sb * sb);
+    for (let i = 0; i < holes.length; i += 3) { const ax = holes[i] - at[0], ay = holes[i + 1] - at[1], az = holes[i + 2] - at[2], na = Math.hypot(ax, ay, az), sa = (ROOMS.HOLE * 0.87 + 0.25) / na; if (sa >= 1) return true; if (nb + r < na - 1.2) continue; if (ax * bx + ay * by + az * bz >= na * nb * (cb * Math.sqrt(1 - sa * sa) - sb * sa)) return true; } return false;
+  };
+  /** С улицы: сама улица — вся, а из комнат — те, что видно в открытые двери и окна, какие попали в кадр. Не посчитано или стоим не на улице — null. */
+  const outside = (P, L, p, cam, open) => {
+    if (!R.done(P) || !L.rooms.some((r, i) => L.wild[i] && within(r, p))) return null; const wild = L.rooms.filter((r, i) => L.wild[i]), out = new Set(wild), cells = out.cells = new Map(); out.own = new Set(wild); const far = cam ? Math.hypot(cam.v, cam.h) + 0.1 : 9;
+    for (const h of L.holes.values()) {
+      if (h.m & ~open) continue; const x = p[0] - h.at[0], y = p[1] - h.at[1], z = p[2] - h.at[2], n = Math.hypot(x, y, z), near = n < ROOMS.HOLE * 1.6, e = near ? 9 : Math.asin(Math.min(1, ROOMS.HOLE * 0.87 / n)) + 0.06;      // e — под каким углом видна сама клетка окна
+      if (!near) { const a = Math.atan2(z, x) - h.dir; if (Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) > Math.PI / 8 + e) continue; const up = Math.asin(y / n); if (up < h.lo - e - 0.12 || up > h.hi + e + 0.12) continue; if (cam && Math.acos(Math.max(-1, Math.min(1, -(x * cam.dir[0] + y * cam.dir[1] + z * cam.dir[2]) / n))) > far + e) continue; }
+      for (const [i, m] of h.rooms) { const r = L.rooms[i], c = cells.get(r); out.add(r); if (!c) cells.set(r, Uint32Array.from(m)); else for (let k = 0; k < c.length; k++) c[k] |= m[k]; }
+    }
+    return out;
+  };
+  /** Считать понемногу: сначала то, что нужно прямо сейчас. */
+  R.work = (P, ms = ROOMS.MS) => { const L = planOf(P), until = clock() + ms; if (L.want && !L.want.see && !cast(L, L.want, until)) return false; L.want = null; while (L.next < L.pts.length) { const pt = L.pts[L.next]; if (!pt.see && !cast(L, pt, until)) return false; L.next++; if (clock() > until) return false; } return true; };
+  R.done = (P) => { const L = plans.get(P); return !!L && L.next >= L.pts.length; };
+  R.forget = (P) => plans.delete(P); return R;
+}

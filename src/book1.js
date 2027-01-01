@@ -1,0 +1,33 @@
+/* src/book1.js — глава 1: кто приезжает к окну и что с ним сделать. Одни данные: ни DOM, ни three.js.
+   Один клиент — один номер — одно дело. Руки дел — ch1.js, вид клиентов — cast1.js.
+   id · who — клиент · cost · n — шагов · loud — грохот, Гэри придёт смотреть · title, hint — карточка · hi — с чем приехал · wow — что кричит, когда вышло · post — подпись ролика. */
+export const DEEDS = [
+  { id: 'toss', who: 'tex', cost: 4, n: 1, title: ['Throw Mr. Tex his burger', 'Кинь бургер мистеру Тексу'], hint: ['Hold it and FLICK UP', 'Держи и ВЗМАХНИ вверх'],
+    hi: ['Evening! I am a normal man. Throw it!', 'Вечер! Я обычный человек. Кидай!'], wow: ['MY FAVORITE ARM!', 'МОЯ ЛЮБИМАЯ РУКА!'], post: ['he paid DOUBLE', 'он заплатил ВДВОЙНЕ'] },
+  { id: 'bucket', who: 'drifter', cost: 5, n: 2, loud: true, title: ['Pour the BUCKET SIZE', 'Налей размер «ВЕДРО»'], hint: ['Hold the tap. Do not stop', 'Держи кран. Не отпускай'], next: ['MORE! Throw me the bucket!', 'ЕЩЁ! Кидай мне всё ведро!'],
+    hi: ['Six days in the desert. Your biggest cup.', 'Шесть дней в пустыне. Самый большой стакан.'], wow: ['IT’S RAINING SODA!', 'ДОЖДЬ ИЗ ГАЗИРОВКИ!'], post: ['size: SWIMMING POOL', 'размер: БАССЕЙН'] },
+  { id: 'ketchup', who: 'champ', cost: 6, n: 2, title: ['Draw him a ketchup mustache', 'Нарисуй ему усы кетчупом'], hint: ['Hold and DRAW on the windshield', 'Держи и РИСУЙ на лобовом'], next: ['YES! Now the EYEBROWS!', 'ДА! А теперь БРОВИ!'],
+    hi: ['Mustache contest in TEN minutes! And I sneezed!', 'Конкурс усов через ДЕСЯТЬ минут! А я чихнул!'], wow: ['I look… MAGNIFICENT.', 'Я… ВЕЛИКОЛЕПЕН.'], post: ['he WON the contest', 'он ВЫИГРАЛ конкурс'] },
+  { id: 'dog', who: 'dog', cost: 6, n: 2, title: ['Serve the good boy', 'Обслужи хорошего мальчика'], hint: ['The bone is in the cooler', 'Кость — в холодильной'], hold: ['Bring it to the good boy', 'Неси хорошему мальчику'], next: ['He wants a HIGH FIVE. Flick up!', 'Он хочет ДАТЬ ПЯТЬ. Взмахни!'],
+    hi: ['WOOF.', 'ГАВ.'], wow: ['WOOF WOOF WOOF!', 'ГАВ ГАВ ГАВ!'], post: ['he has a LICENSE', 'у него есть ПРАВА'] },
+  { id: 'moo', who: 'rancher', cost: 5, n: 1, loud: true, title: ['Moo into the microphone', 'Промычи в микрофон'], hint: ['Hold it. Slide UP and DOWN to sing', 'Держи. Веди ВВЕРХ и ВНИЗ — это песня'],
+    hi: ['Daisy won’t talk to me. You try.', 'Дейзи со мной не разговаривает. Попробуй ты.'], wow: ['She said she LOVES me!', 'Она сказала, что ЛЮБИТ меня!'], post: ['the whole line MOOED BACK', 'вся очередь МЫЧИТ В ОТВЕТ'] },
+  { id: 'fries', who: 'birdman', cost: 5, n: 6, loud: true, title: ['Make it rain fries', 'Устрой картофельный дождь'], hint: ['Grab the basket and SHAKE', 'Хватай корзину и ТРЯСИ'],
+    hi: ['Shh. My seagulls are hungry.', 'Тш-ш. Мои чайки голодные.'], wow: ['FEEDING TIME!', 'КОРМЁЖКА!'], post: ['weather today: POTATO', 'погода сегодня: КАРТОШКА'] },
+  { id: 'karen', who: 'karen', cost: 7, n: 2, title: ['Give Karen “the manager”', 'Выдай Карен «менеджера»'], hint: ['Cardboard Gary is in the office', 'Картонный Гэри — в кабинете'], hold: ['Bring him to the window', 'Неси его к окну'], next: ['Hold him and make him NOD', 'Держи и заставь КИВАТЬ'],
+    hi: ['My straw is TOO STRAIGHT. MANAGER. NOW.', 'Трубочка СЛИШКОМ ПРЯМАЯ. МЕНЕДЖЕРА. ЖИВО.'], wow: ['FINALLY. A man who LISTENS.', 'НАКОНЕЦ-ТО. Человек, который СЛУШАЕТ.'], post: ['cardboard got a PROMOTION', 'картон ПОВЫСИЛИ'] },
+  { id: 'ghost', who: 'ghost', cost: 6, n: 2, loud: true, title: ['Scare the invisible guy back', 'Напугай невидимку в ответ'], hint: ['PULL the shutter chain down', 'ДЁРНИ цепь рольставни вниз'], next: ['Ha! Didn’t even blink. HARDER!', 'Ха! Даже не моргнул. СИЛЬНЕЕ!'],
+    hi: ['Booooo. Nobody’s driving this car…', 'У-у-у. За рулём никого…'], wow: ['AAAH! OK! You win! YOU WIN!', 'А-А-А! Всё! Твоя взяла!'], post: ['I scared a GHOST', 'я напугал ПРИВИДЕНИЕ'] },
+  { id: 'patty', who: 'critic', cost: 6, n: 2, title: ['Stick the patty to the ceiling', 'Прилепи котлету к потолку'], hint: ['Hold the spatula and FLICK UP', 'Держи лопатку и ВЗМАХНИ вверх'], next: ['Too soft. HIGHER!', 'Слабовато. ВЫШЕ!'],
+    hi: ['I judge food. By HEIGHT.', 'Я оцениваю еду. По ВЫСОТЕ.'], wow: ['TEN. I am weeping. TEN!', 'ДЕСЯТЬ. Я плачу. ДЕСЯТЬ!'], post: ['5 stars. it is still up there', '5 звёзд. она всё ещё там'] },
+  { id: 'cop', who: 'cop', cost: 7, n: 2, title: ['Go fishing for the officer', 'Полови офицера на пончик'], hint: ['The rod with a donut: by the grill wall', 'Удочка с пончиком — у стены кухни'], hold: ['Bring it to the window', 'Неси к окну'], next: ['Dangle it: slow LEFT and RIGHT', 'Дразни: медленно ВЛЕВО и ВПРАВО'],
+    hi: ['Do you know how fast… is that PINK GLAZE?', 'Вы знаете, с какой скоростью… это РОЗОВАЯ ГЛАЗУРЬ?'], wow: ['I’LL FOLLOW IT ANYWHERE', 'Я ПОЙДУ ЗА НИМ КУДА УГОДНО'], post: ['caught a BIG one', 'вот это УЛОВ'] },
+  { id: 'coins', who: 'granny', cost: 5, n: 6, title: ['Help Granny pay. In pennies', 'Помоги бабушке. Платит мелочью'], hint: ['SWEEP the coins into the till', 'СМЕТАЙ монеты в кассу'],
+    hi: ['One cent… two cents… I have all night, dear.', 'Один цент… два… У меня вся ночь, милый.'], wow: ['Keep the change, sweetheart!', 'Сдачи не надо, солнышко!'], post: ['granny tipped ONE PENNY', 'бабуля дала ЦЕНТ на чай'] },
+  { id: 'horse', who: 'horse', cost: 6, n: 2, title: ['Feed BOTH ends of the horse', 'Накорми ОБА конца лошади'], hint: ['Flick the burger to the FRONT', 'Взмахом — бургер ПЕРЕДНЕЙ половине'], next: ['Now the back wants one. Flick!', 'Теперь задней. Взмахни!'],
+    hi: ['One burger. For ONE horse. Neigh.', 'Один бургер. ОДНОЙ лошади. Иго-го.'], wow: ['FINALLY! I never get the burger!', 'НАКОНЕЦ-ТО! Мне никогда не достаётся!'], post: ['the back half has FEELINGS', 'у задней половины есть ЧУВСТВА'] },
+];
+export const FINAL = { id: 'shake', who: null, need: 11, title: ['FIX THE SHAKE MACHINE', 'ПОЧИНИ КОКТЕЙЛЬНЫЙ АППАРАТ'], hint: ['Broken since 2019. SHAKE it', 'Сломан с 2019 года. ТРЯСИ его'], next: ['Now PULL the lever. All the way', 'Теперь ТЯНИ рычаг. До конца'] };
+/** Книга главы: дела, финал и числа шкалы. START — % за шаг урока; выше CAP — только финалом; с NIGH финал открыт; с BIG его карточка видна, с замком. */
+export const BOOK = { n: 1, key: 'ch1', DEEDS, FINAL, START: 4, CAP: 96, NIGH: 93, BIG: 45, STRIKES: 3 };
+export const NAME = { tex: ['Mr. Tex', 'Мистер Текс'], drifter: ['Desert guy', 'Пустынник'], champ: ['The Champ', 'Чемпион'], rancher: ['Rancher', 'Фермер'], birdman: ['Birdman', 'Чаечник'], ghost: ['Nobody', 'Никто'], critic: ['The Critic', 'Критик'], granny: ['Granny', 'Бабушка'], horse: ['The Horse', 'Лошадь'], karen: ['Karen', 'Карен'], dog: ['Good boy', 'Хороший мальчик'], cop: ['Officer', 'Офицер'], gary: ['Gary', 'Гэри'] };

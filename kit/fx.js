@@ -19,19 +19,19 @@ export function createFx({ view, W, root, theme, reduced }) {
   const at = (n, k) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(SP * k), k).setUsage(THREE.DynamicDrawUsage); geo.setAttribute(n, a); return a; }, aP = at('ip', 3), aC = at('ic', 4), aS = at('is', 3);
   const mat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
     vertexShader: 'attribute vec3 ip; attribute vec4 ic; attribute vec3 is; varying vec2 vU; varying vec4 vC; varying float vS; void main(){ vU = uv * 2.0 - 1.0; vC = ic; vS = is.z; float c = cos(is.y), s = sin(is.y); vec4 p = modelViewMatrix * vec4(ip, 1.0); p.xy += mat2(c, s, -s, c) * position.xy * is.x; p.z += 0.02; gl_Position = projectionMatrix * p; }',
-    fragmentShader: `varying vec2 vU; varying vec4 vC; varying float vS;
-      void main(){ float r = length(vU), a; if (vS < 0.5) a = smoothstep(1.0, 0.72, r); else if (vS < 1.5) { float t = atan(vU.y, vU.x), k = 0.62 + 0.36 * cos(t * 5.0); a = smoothstep(k, k - 0.1, r); } else if (vS < 2.5) a = smoothstep(1.0, 0.93, r) * smoothstep(0.7, 0.8, r);
+    uniforms: { uSoft: { value: 0.72 } }, fragmentShader: `uniform float uSoft; varying vec2 vU; varying vec4 vC; varying float vS;
+      void main(){ float r = length(vU), a; if (vS < 0.5) a = smoothstep(1.0, uSoft, r); else if (vS < 1.5) { float t = atan(vU.y, vU.x), k = 0.62 + 0.36 * cos(t * 5.0); a = smoothstep(k, k - 0.1, r); } else if (vS < 2.5) a = smoothstep(1.0, 0.93, r) * smoothstep(0.7, 0.8, r);
       else if (vS < 3.5) { vec2 p = vec2(abs(vU.x), vU.y + 0.25) * 1.25; float h = p.x * p.x + pow(p.y - sqrt(p.x) * 0.75, 2.0); a = smoothstep(1.0, 0.85, h); } else a = smoothstep(1.0, 0.3, abs(vU.x)) * smoothstep(0.32, 0.12, abs(vU.y));
       if (a * vC.a < 0.02) discard; gl_FragColor = vec4(vC.rgb, a * vC.a); #include <colorspace_fragment> }`.replace('; #include', ';\n#include').replace('> }', '>\n}') });
-  const sm = new THREE.Mesh(geo, mat); sm.frustumCulled = false; sm.renderOrder = 20; geo.instanceCount = 0; view.scene.add(sm);
+  const sm = new THREE.Mesh(geo, mat); sm.frustumCulled = false; sm.renderOrder = 20; geo.instanceCount = 0; sm.userData.shy = true; view.scene.add(sm);
   // осколки
-  const piece = toGeometry(build([{ g: 'b', c: '#ffffff', s: [1, 0.35, 0.8], round: 0.06 }], { shade: 0 }).body), cm = new THREE.InstancedMesh(piece, view.MAT, CH); cm.frustumCulled = false; cm.count = 0; cm.setColorAt(0, new THREE.Color(1, 1, 1)); view.scene.add(cm);
+  const piece = toGeometry(build([{ g: 'b', c: '#ffffff', s: [1, 0.35, 0.8], round: 0.06 }], { shade: 0 }).body), cm = new THREE.InstancedMesh(piece, view.MAT, CH); cm.frustumCulled = false; cm.userData.shy = true; cm.count = 0; cm.setColorAt(0, new THREE.Color(1, 1, 1)); view.scene.add(cm);
   const M4 = new THREE.Matrix4(), V = new THREE.Vector3(), S = new THREE.Vector3(), Q = new THREE.Quaternion(), E = new THREE.Euler(), C = new THREE.Color(), pal = theme.palette;
   const rnd = (a = 1) => (R() * 2 - 1) * a;
   /** Всплеск частиц: kind из KINDS или своя запись; color, n, power — уточнить. */
   F.burst = (pos, kind = 'poof', { color, n, power = 1, dir } = {}) => {
-    const k = typeof kind === 'string' ? KINDS[kind] : kind; if (!k) throw new Error('Нет эффекта ' + kind); const N = Math.round((n ?? k.n) * (reduced ? 0.5 : 1)) || 1;
-    for (let i = 0; i < N; i++) { if (sp.length >= SP) sp.shift(); const c = rgb(color ?? k.c[(R() * k.c.length) | 0], pal); sp.push({ p: [pos[0] + rnd(0.04), pos[1] + rnd(0.04), pos[2] + rnd(0.04)], v: [(rnd() + (dir?.[0] ?? 0)) * k.v * power, (R() * k.up + rnd(k.v * 0.4) + (dir?.[1] ?? 0)) * power, (rnd() + (dir?.[2] ?? 0)) * k.v * power], g: k.g, t: 0, T: k.life * (0.7 + R() * 0.6), s: k.s, shape: k.shape, a: k.a, c, r: k.shape === 2 ? 0 : R() * 6.28, w: rnd(k.shape === 1 ? 5 : 1) }); }
+    const k = typeof kind === 'string' ? KINDS[kind] : kind; if (!k) throw new Error('Нет эффекта ' + kind); const N = Math.round((n ?? k.n) * (reduced ? 0.5 : 1)) || 1, lit = view.light.on ? view.light.at(pos) : null, dim = lit && lit.m0.map((v) => k.shape === 0 || k.shape === 2 ? clamp(v * 0.9, 0.06, 0.85) : clamp(0.45 + lit.lum * 0.6, 0.45, 0.9)); mat.uniforms.uSoft.value = lit ? 0.1 : 0.72;      // пыль и брызги темнеют вместе с комнатой, искры и звёзды — слегка
+    for (let i = 0; i < N; i++) { if (sp.length >= SP) sp.shift(); const c0 = rgb(color ?? k.c[(R() * k.c.length) | 0], pal), c = dim ? c0.map((v, j) => v * dim[j]) : c0; sp.push({ p: [pos[0] + rnd(0.04), pos[1] + rnd(0.04), pos[2] + rnd(0.04)], v: [(rnd() + (dir?.[0] ?? 0)) * k.v * power, (R() * k.up + rnd(k.v * 0.4) + (dir?.[1] ?? 0)) * power, (rnd() + (dir?.[2] ?? 0)) * k.v * power], g: k.g, t: 0, T: k.life * (0.7 + R() * 0.6), s: k.s, shape: k.shape, a: k.a, c, r: k.shape === 2 ? 0 : R() * 6.28, w: rnd(k.shape === 1 ? 5 : 1) }); }
   };
   /** Осколки: цвета предмета, скачут по полу и тают. */
   F.shards = (pos, colors, { n = 10, size = 0.05, power = 1, vel = [0, 0, 0] } = {}) => {
